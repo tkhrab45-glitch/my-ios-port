@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'ลิงก์ Google Drive ของไฟล์เกม (.nsp / .xci)'
+        description: 'ลิงก์ Google Drive ของไฟล์เกม (.nsp / .xci / .zip)'
         required: true
       keys_url:
         description: 'ลิงก์ Google Drive ของไฟล์ prod.keys'
@@ -25,17 +25,21 @@ jobs:
 
       - name: Download Game & Keys
         run: |
-          mkdir -p workspace/keys workspace/game output
+          mkdir -p workspace/keys workspace/game
           gdown --fuzzy "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
-          gdown --fuzzy "${{ github.event.inputs.game_url }}" -O workspace/game/game.nsp
+          cd workspace/game
+          gdown --fuzzy "${{ github.event.inputs.game_url }}"
+          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f"; done
 
       - name: Build IPA
         run: |
           cd nxnative
-          python3 scripts/build_ipa_from_nsp.py ../workspace/game --keys ../workspace/keys/prod.keys --output ../output/
+          python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Native-iOS-Port
-          path: output/*.ipa
+          path: |
+            workspace/**/*.ipa
+            nxnative/**/*.ipa
