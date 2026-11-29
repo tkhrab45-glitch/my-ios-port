@@ -25,11 +25,10 @@ jobs:
         run: |
           gh repo clone seedds/nxnative
           python3 -c '
-          import glob
+          import glob, re
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
               s = open(p).read()
-              s = s.replace("sc.outputOffsetX", "// sc.outputOffsetX")
-              s = s.replace("sc.outputOffsetY", "// sc.outputOffsetY")
+              s = re.sub(r".*sc\.(outputOffset|reactiveMaskContentOffset)[XY].*", "// patched for Xcode 26", s)
               open(p, "w").write(s)
           '
 
