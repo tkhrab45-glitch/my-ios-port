@@ -21,7 +21,8 @@ jobs:
 
       - name: Clone nxnative
         run: |
-          git clone https://github.com
+          git clone https://github.com/seedds/nxnative.git
+
 
       - name: Download Game & Keys
         run: |
