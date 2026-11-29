@@ -30,7 +30,8 @@ jobs:
           gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
           gdown "${{ github.event.inputs.game_url }}"
-          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f"; done
+                    for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+
 
       - name: Build IPA
         run: |
