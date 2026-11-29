@@ -24,6 +24,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh repo clone seedds/nxnative
+          python3 -c '
+          import glob
+          for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
+              s = open(p).read()
+              s = s.replace("sc.outputOffsetX", "// sc.outputOffsetX")
+              s = s.replace("sc.outputOffsetY", "// sc.outputOffsetY")
+              open(p, "w").write(s)
+          '
 
       - name: Download Game & Keys
         run: |
@@ -35,10 +43,6 @@ jobs:
 
       - name: Build IPA
         run: |
-          ls -d /Applications/Xcode*
-          if [ -d "/Applications/Xcode_27.2.app" ]; then sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer; fi
-          if [ -d "/Applications/Xcode_27.app" ]; then sudo xcode-select -s /Applications/Xcode_27.app/Contents/Developer; fi
-          if [ -d "/Applications/Xcode-beta.app" ]; then sudo xcode-select -s /Applications/Xcode-beta.app/Contents/Developer; fi
           cd nxnative
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys --allow-other-metal
 
