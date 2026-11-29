@@ -21,8 +21,8 @@ jobs:
 
       - name: Clone nxnative
         run: |
-          git clone https://github.com/seedds/nxnative.git
-
+          REPO="seedds/nxnative.git"
+          git clone "https://github.com{REPO}"
 
       - name: Download Game & Keys
         run: |
@@ -30,13 +30,16 @@ jobs:
           gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
           gdown "${{ github.event.inputs.game_url }}"
-                    for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
-
+          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
 
       - name: Build IPA
         run: |
+          ls -d /Applications/Xcode*
+          if [ -d "/Applications/Xcode_27.2.app" ]; then sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer; fi
+          if [ -d "/Applications/Xcode_27.app" ]; then sudo xcode-select -s /Applications/Xcode_27.app/Contents/Developer; fi
+          if [ -d "/Applications/Xcode-beta.app" ]; then sudo xcode-select -s /Applications/Xcode-beta.app/Contents/Developer; fi
           cd nxnative
-                    python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys --allow-other-metal
+          python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys --allow-other-metal
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
