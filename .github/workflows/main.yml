@@ -27,9 +27,9 @@ jobs:
       - name: Download Game & Keys
         run: |
           mkdir -p workspace/keys workspace/game
-          gdown --fuzzy "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
+          gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
-          gdown --fuzzy "${{ github.event.inputs.game_url }}"
+          gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f"; done
 
       - name: Build IPA
