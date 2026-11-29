@@ -16,12 +16,13 @@ jobs:
     steps:
       - name: Install Dependencies
         run: |
-          brew install python3 cmake ninja zstd
-          pip3 install gdown
+          brew install xcodegen zstd glslang
+          python3 -m pip install --upgrade pip
+          python3 -m pip install gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
       - name: Clone nxnative
         run: |
-          git clone https://github.com
+          git clone https://github.com/seedds/nxnative.git
 
       - name: Download Game & Keys
         run: |
@@ -32,7 +33,7 @@ jobs:
       - name: Build IPA
         run: |
           cd nxnative
-          python3 scripts/pack_ipa.py ../workspace/game/game.nsp --keys ../workspace/keys/prod.keys --output ../output/
+          python3 scripts/build_ipa_from_nsp.py ../workspace/game --keys ../workspace/keys/prod.keys --output ../output/
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
