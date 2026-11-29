@@ -22,7 +22,7 @@ jobs:
       - name: Clone nxnative
         run: |
           REPO="seedds/nxnative.git"
-          git clone "https://github.com{REPO}"
+                    git clone "https://github.com{REPO}"
 
       - name: Download Game & Keys
         run: |
