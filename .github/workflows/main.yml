@@ -31,6 +31,10 @@ jobs:
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
               open(p, "w").write(s)
+          for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
+              s = open(p).read()
+              s = s.replace("deviceMotionBody", "deviceMotion")
+              open(p, "w").write(s)
           '
 
       - name: Download Game & Keys
