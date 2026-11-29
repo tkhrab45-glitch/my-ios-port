@@ -1,0 +1,41 @@
+name: Build Native iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_url:
+        description: 'ลิงก์ Google Drive ของไฟล์เกม (.nsp / .xci)'
+        required: true
+      keys_url:
+        description: 'ลิงก์ Google Drive ของไฟล์ prod.keys'
+        required: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Install Dependencies
+        run: |
+          brew install python3 cmake ninja zstd
+          pip3 install gdown
+
+      - name: Clone nxnative
+        run: |
+          git clone https://github.com
+
+      - name: Download Game & Keys
+        run: |
+          mkdir -p workspace/keys workspace/game output
+          gdown --fuzzy "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
+          gdown --fuzzy "${{ github.event.inputs.game_url }}" -O workspace/game/game.nsp
+
+      - name: Build IPA
+        run: |
+          cd nxnative
+          python3 scripts/pack_ipa.py ../workspace/game/game.nsp --keys ../workspace/keys/prod.keys --output ../output/
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Native-iOS-Port
+          path: output/*.ipa
