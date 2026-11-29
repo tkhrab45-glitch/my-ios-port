@@ -29,6 +29,7 @@ jobs:
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
+              s = s.replace("sc.reactiveMaskTextureUsage", "0")
               open(p, "w").write(s)
           '
 
