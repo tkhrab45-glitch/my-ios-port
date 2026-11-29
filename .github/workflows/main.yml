@@ -36,7 +36,7 @@ jobs:
       - name: Build IPA
         run: |
           cd nxnative
-          python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys
+                    python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys --allow-other-metal
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
