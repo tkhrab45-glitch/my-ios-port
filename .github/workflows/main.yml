@@ -17,7 +17,6 @@ jobs:
       - name: Install Dependencies
         run: |
           brew install xcodegen zstd glslang
-          python3 -m pip install --break-system-packages --upgrade pip
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
       - name: Clone nxnative
