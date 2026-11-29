@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'ลิงก์ไฟล์เกมจาก Pixeldrain'
+        description: 'ลิงก์ Google Drive ของไฟล์เกม (.nsp / .xci / .zip)'
         required: true
       keys_url:
         description: 'ลิงก์ Google Drive ของไฟล์ prod.keys'
@@ -37,9 +37,7 @@ jobs:
           mkdir -p workspace/keys workspace/game
           gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
-          URL="${{ github.event.inputs.game_url }}"
-          URL="${URL/pixeldrain.com\/u\//pixeldrain.com\/api\/file\/}"
-          curl -L -J -O "$URL"
+          gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
 
       - name: Build IPA
