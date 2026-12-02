@@ -50,11 +50,14 @@ jobs:
           brew install xcodegen zstd glslang unar p7zip
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Checkout Latest nxnative & Patch Compatibility
+      - name: Checkout Stable nxnative & Patch Compatibility
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh repo clone seedds/nxnative nxnative
+          # ย้อนกลับไปใช้ Commit ก่อนอัปเดตที่มีบั๊ก g_pre_later เพื่อให้คอมไพล์ผ่านแน่นอน
+          cd nxnative && git checkout HEAD~1 && cd ..
+
           python3 -c '
           import glob, re
 
@@ -63,9 +66,9 @@ jobs:
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
               
-              # แก้ไขบั๊กตัวแปร g_pre_later ที่ผู้พัฒนาต้นทางลืมประกาศในอัปเดตล่าสุด
-              if "g_pre_later" in s and "g_pre_later_n;" not in s:
-                  s = s.replace("static pthread_mutex_t g_fn_mu", "static id<MTLFunction> *g_pre_later = NULL;\nstatic int g_pre_later_n = 0;\nstatic pthread_mutex_t g_fn_mu")
+              # เผื่อยังมี g_pre_later หลงเหลือ ให้ประกาศตัวแปรไว้ด้านบนสุดของไฟล์ทันที
+              if "g_pre_later" in s:
+                  s = "#import <Metal/Metal.h>\nstatic id<MTLFunction> *g_pre_later = NULL;\nstatic int g_pre_later_n = 0;\n" + s
               
               if "A16" in "${{ github.event.inputs.device }}":
                   s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed for A15/A16", s, flags=re.DOTALL)
