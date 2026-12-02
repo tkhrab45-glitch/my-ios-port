@@ -50,7 +50,7 @@ jobs:
           brew install xcodegen zstd glslang unar p7zip
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Checkout Latest nxnative & Patch A16/A15 BC Support
+      - name: Checkout Latest nxnative & Patch Compatibility
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -62,6 +62,11 @@ jobs:
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
+              
+              # แก้ไขบั๊กตัวแปร g_pre_later ที่ผู้พัฒนาต้นทางลืมประกาศในอัปเดตล่าสุด
+              if "g_pre_later" in s and "g_pre_later_n;" not in s:
+                  s = s.replace("static pthread_mutex_t g_fn_mu", "static id<MTLFunction> *g_pre_later = NULL;\nstatic int g_pre_later_n = 0;\nstatic pthread_mutex_t g_fn_mu")
+              
               if "A16" in "${{ github.event.inputs.device }}":
                   s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed for A15/A16", s, flags=re.DOTALL)
                   s = s.replace("cannot read BC-compressed textures", "BC texture fallback enabled")
@@ -110,7 +115,6 @@ jobs:
 
           printf "$ENV_CONTENT" > dm/ios/Resources/env.txt
 
-          # จัดเรียงไฟล์มอดเข้าโฟลเดอร์ mods หากมีการใส่ลิงก์มอดเข้ามา
           if [ -n "$(ls -A ../workspace/mod)" ]; then
             cp -rn ../workspace/mod/* mods/
           fi
