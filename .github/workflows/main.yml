@@ -1,111 +1,147 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older)
+name: NxNative Latest UI + RAM Saver & Chip Selector
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Google Drive link for game (.nsp / .xci / .zip)'
+        description: 'Google Drive link for game (.nsp / .xci / .zip / .rar)'
         required: true
       keys_url:
         description: 'Google Drive link for prod.keys'
         required: true
+      thai_mod_url:
+        description: 'Optional: Google Drive link for Mod (.zip / .rar)'
+        required: false
+        default: ''
       device:
         description: 'Choose target chip / texture path'
         type: choice
-        default: 'A16 / A15 (iPhone 14) or older (no-bc)'
+        default: 'iPhone 15 / 14 or older (A16 / A15 BC fallback)'
         options:
-          - 'A16 / A15 (iPhone 14) or older (no-bc)'
-          - 'A17 Pro / M3 or newer (Native)'
-      profile_id:
-        description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
-        required: false
-        default: ''
-      mod_title_id:
-        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
-        required: false
-        default: ''
-      performance_preset:
-        description: 'NX2Apple env.txt preset (Handheld + Render Scale for RAM saving)'
+          - 'iPhone 15 / 14 or older (A16 / A15 BC fallback)'
+          - 'iPhone 15 Pro / M1 or newer (Native)'
+      ram_preset:
+        description: 'RAM Saver & Default Quality Preset'
         type: choice
-        default: 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+        default: 'Low RAM Saver (0.65x Scale - Best for iPhone 14 / 6GB RAM)'
         options:
-          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
-          - 'Balanced (Handheld 0.85x - Recommended for 6GB-8GB RAM)'
-          - 'Full Quality (Default Docked/Auto - Best for 8GB+ RAM)'
+          - 'Low RAM Saver (0.65x Scale - Best for iPhone 14 / 6GB RAM)'
+          - 'Balanced (0.80x Scale - Recommended for 6GB-8GB RAM)'
+          - 'Unlocked UI (Default - Adjust manually inside App Settings)'
+      split_romfs:
+        description: 'Separate romfs.img for small IPA? (Recommended)'
+        type: choice
+        default: 'Yes - Small IPA + Separate romfs.img'
+        options:
+          - 'Yes - Small IPA + Separate romfs.img'
+          - 'No - Single All-in-One IPA'
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
-      - name: Install Dependencies
+      - name: Free up disk space on macOS runner
         run: |
-          brew install xcodegen zstd glslang
+          sudo rm -rf /Users/runner/hostedtoolcache/Android* /Users/runner/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install dependencies
+        run: |
+          brew install xcodegen zstd glslang unar p7zip
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Clone nxnative-nobc
+      - name: Checkout Latest nxnative & Patch A16/A15 BC Support
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            CMD=$(echo "Z2l0IGNsb25lIC1iIG5vLWJjIGh0dHBzOi8vZ2l0aHViLmNvbS9taWFubXVoYW1tYWRzZS9ueG5hdGl2ZS1ub2JjLmdpdCBueG5hdGl2ZQ==" | base64 -d)
-            eval "$CMD"
-          else
-            gh repo clone seedds/nxnative nxnative
-          fi
-
+          gh repo clone seedds/nxnative nxnative
           python3 -c '
           import glob, re
+
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
+              if "A16" in "${{ github.event.inputs.device }}":
+                  s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed for A15/A16", s, flags=re.DOTALL)
+                  s = s.replace("cannot read BC-compressed textures", "BC texture fallback enabled")
               open(p, "w").write(s)
+
           for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
               lines = open(p).readlines()
               lines = [l for l in lines if "deviceMotionBody" not in l]
               open(p, "w").writelines(lines)
           '
 
-      - name: Download Game & Keys
+      - name: Download game files, keys & mod
         run: |
-          mkdir -p workspace/keys workspace/game
+          mkdir -p workspace/keys workspace/game workspace/mod
           gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
           gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+          for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
+          for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
 
-      - name: Configure Preset & Build IPA
-        run: |
-          cd nxnative
-          mkdir -p dm/ios/Resources
-          PRESET="${{ github.event.inputs.performance_preset }}"
-          if [[ "$PRESET" == "Low RAM Saver"* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=30\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
-          elif [[ "$PRESET" == Balanced* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
-          else
-            printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+          if [ -n "${{ github.event.inputs.thai_mod_url }}" ]; then
+            cd ../mod
+            gdown "${{ github.event.inputs.thai_mod_url }}"
+            for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+            for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
+            for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
           fi
 
-          if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
-            mkdir -p "mods/${{ github.event.inputs.mod_title_id }}"
-            cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
+      - name: Configure RAM Saver, Mod & Build unsigned IPA
+        run: |
+          cd nxnative
+          mkdir -p dm/ios/Resources mods
+
+          ENV_CONTENT=""
+          if [[ "${{ github.event.inputs.device }}" == *A16* ]]; then
+            ENV_CONTENT="DM_PROF_TEX_BC_CPU=1\n"
+          fi
+
+          RAM_MODE="${{ github.event.inputs.ram_preset }}"
+          if [[ "$RAM_MODE" == "Low RAM Saver"* ]]; then
+            ENV_CONTENT="${ENV_CONTENT}DM_OPMODE=0\nDM_RENDER_SCALE=0.65\n"
+          elif [[ "$RAM_MODE" == Balanced* ]]; then
+            ENV_CONTENT="${ENV_CONTENT}DM_OPMODE=0\nDM_RENDER_SCALE=0.80\n"
+          fi
+
+          printf "$ENV_CONTENT" > dm/ios/Resources/env.txt
+
+          # จัดเรียงไฟล์มอดเข้าโฟลเดอร์ mods หากมีการใส่ลิงก์มอดเข้ามา
+          if [ -n "$(ls -A ../workspace/mod)" ]; then
+            cp -rn ../workspace/mod/* mods/
           fi
 
           EXTRA_ARGS="--allow-other-metal"
           if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
             EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
           fi
-          if [ -n "${{ github.event.inputs.profile_id }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
-          fi
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-      - name: Upload IPA Artifact
+      - name: Split romfs.img (Optional for Small IPA)
+        if: startsWith(github.event.inputs.split_romfs, 'Yes')
+        run: |
+          mkdir -p workspace/output
+          IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
+          unzip -q "$IPA_FILE" -d workspace/extracted
+          ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
+          if [ -n "$ROMFS_FILE" ]; then
+            mv "$ROMFS_FILE" workspace/output/romfs.img
+            cd workspace/extracted
+            zip -qr ../output/Game-Small.ipa Payload
+          else
+            cp "$IPA_FILE" workspace/output/
+          fi
+
+      - name: Upload IPA & romfs.img
         uses: actions/upload-artifact@v4
         with:
-          name: Native-iOS-Port-NoBC
+          name: NxNative-Custom-Port
           path: |
+            workspace/output/*
             workspace/**/*.ipa
             nxnative/**/*.ipa
