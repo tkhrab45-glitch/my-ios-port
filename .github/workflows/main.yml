@@ -55,8 +55,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh repo clone seedds/nxnative nxnative
-          # ย้อนกลับไปใช้ Commit ก่อนอัปเดตที่มีบั๊ก g_pre_later เพื่อให้คอมไพล์ผ่านแน่นอน
-          cd nxnative && git checkout HEAD~1 && cd ..
+          # ย้อนกลับไปยังเวอร์ชันก่อนวันที่ 2 ธ.ค. 2026 (ช่วงเดียวกับรอบ #15 ที่ Build ผ่าน 100%)
+          cd nxnative
+          STABLE_COMMIT=$(git rev-list -n 1 --before="2026-12-02 12:00:00" main)
+          if [ -n "$STABLE_COMMIT" ]; then
+            git checkout "$STABLE_COMMIT"
+          fi
+          cd ..
 
           python3 -c '
           import glob, re
@@ -65,10 +70,6 @@ jobs:
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
-              
-              # เผื่อยังมี g_pre_later หลงเหลือ ให้ประกาศตัวแปรไว้ด้านบนสุดของไฟล์ทันที
-              if "g_pre_later" in s:
-                  s = "#import <Metal/Metal.h>\nstatic id<MTLFunction> *g_pre_later = NULL;\nstatic int g_pre_later_n = 0;\n" + s
               
               if "A16" in "${{ github.event.inputs.device }}":
                   s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed for A15/A16", s, flags=re.DOTALL)
