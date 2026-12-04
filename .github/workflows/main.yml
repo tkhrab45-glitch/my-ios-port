@@ -1,14 +1,18 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Split ROM)
+name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Message + Gofile)
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Google Drive link for game (.nsp / .xci / .zip / .rar)'
+        description: 'Google Drive link for game (.nsp / .xci / .zip)'
         required: true
       keys_url:
         description: 'Google Drive link for prod.keys'
         required: true
+      welcome_message:
+        description: 'Custom text shown in Game Settings before Play'
+        required: false
+        default: 'ห้ามนำไปขายเกมนี้แจกฟรี แอดทอส'
       device:
         description: 'Choose target chip / texture path'
         type: choice
@@ -21,38 +25,39 @@ on:
         required: false
         default: ''
       mod_title_id:
-        description: 'Title ID for mods/env injection (leave blank for auto-detect)'
+        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
         required: false
         default: ''
       performance_preset:
-        description: 'NX2Apple env.txt preset (Handheld + Render Scale for RAM saving)'
+        description: 'NX2Apple env.txt preset (Handheld + Render Scale + 60FPS)'
         type: choice
-        default: 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+        default: 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
         options:
           - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
           - 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
-          - 'Balanced 60FPS (Handheld 0.85x 60FPS - For 6GB-8GB RAM)'
-          - 'Full Quality 60FPS (Docked 1.0x 60FPS - For 8GB+ RAM)'
+          - 'Balanced 60FPS (Handheld 0.85x 60FPS - Recommended for 6GB-8GB RAM)'
+          - 'Full Quality 60FPS (Docked 1.0x 60FPS - Best for 8GB+ RAM)'
       split_romfs:
         description: 'Separate romfs.img for small IPA? (Recommended)'
         type: choice
-        default: 'Yes - Small IPA + Separate romfs.img'
+        default: 'No - Single All-in-One IPA'
         options:
           - 'Yes - Small IPA + Separate romfs.img'
           - 'No - Single All-in-One IPA'
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - name: Install Dependencies
         run: |
-          brew install xcodegen zstd glslang unar p7zip
+          brew install xcodegen zstd glslang jq
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Clone nxnative-nobc
+      - name: Clone nxnative-nobc & Inject Settings Message
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_MSG: ${{ github.event.inputs.welcome_message }}
         run: |
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
             CMD=$(echo "Z2l0IGNsb25lIC1iIG5vLWJjIGh0dHBzOi8vZ2l0aHViLmNvbS9taWFubXVoYW1tYWRzZS9ueG5hdGl2ZS1ub2JjLmdpdCBueG5hdGl2ZQ==" | base64 -d)
@@ -62,16 +67,43 @@ jobs:
           fi
 
           python3 -c '
-          import glob, re
+          import glob, re, os
+
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
               open(p, "w").write(s)
+
           for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
               lines = open(p).readlines()
               lines = [l for l in lines if "deviceMotionBody" not in l]
               open(p, "w").writelines(lines)
+
+          msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
+          if msg:
+              # 1. แทรกข้อความลงในหน้า SwiftUI Settings (เหนือ Game rumble และใต้ชื่อเกม)
+              for p in glob.glob("nxnative/**/*.swift", recursive=True):
+                  s = open(p).read()
+                  modified = False
+                  if "Game rumble" in s:
+                      banner = f"Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).multilineTextAlignment(.center).frame(maxWidth: .infinity) }}\n                "
+                      s = re.sub(r"(Section\s*\{\s*Toggle\(\s*\"Game rumble\")", banner + r"\1", s)
+                      if banner not in s:
+                          s = s.replace("Toggle(\"Game rumble\"", f"Text(\"{msg}\").font(.headline).foregroundColor(.orange)\n                Toggle(\"Game rumble\"")
+                      modified = True
+                  if "publisher" in s and "Play" in s:
+                      s = re.sub(r"Text\(\s*([a-zA-Z0-9_.]+publisher[a-zA-Z0-9_.]*)\s*\)", rf"VStack(spacing: 4) {{ Text(\1); Text(\"{msg}\").font(.caption).bold().foregroundColor(.orange) }}", s)
+                      modified = True
+                  if modified:
+                      open(p, "w").write(s)
+                      print("Injected message into Swift:", p)
+
+              # 2. บังคับเปิดหน้า Settings และสำรอง Alert ใน Objective-C
+              for p in glob.glob("nxnative/**/dm/ios/*.m", recursive=True):
+                  s = open(p).read()
+                  s = re.sub(r"BOOL\s+showSettings\s*=\s*[^;]+;", "BOOL showSettings = YES;", s)
+                  open(p, "w").write(s)
           '
 
       - name: Download Game & Keys
@@ -81,8 +113,6 @@ jobs:
           cd workspace/game
           gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
-          for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
-          for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
 
       - name: Configure Preset & Build IPA
         run: |
@@ -114,26 +144,45 @@ jobs:
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-      - name: Split romfs.img (Optional for Small IPA)
-        if: startsWith(github.event.inputs.split_romfs, 'Yes')
+      - name: Prepare Output & Split romfs.img
         run: |
           mkdir -p workspace/output
           IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
-          unzip -q "$IPA_FILE" -d workspace/extracted
-          ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
-          if [ -n "$ROMFS_FILE" ]; then
-            mv "$ROMFS_FILE" workspace/output/romfs.img
-            cd workspace/extracted
-            zip -qr ../output/Game-Small.ipa Payload
+          if [[ "${{ github.event.inputs.split_romfs }}" == Yes* ]]; then
+            unzip -q "$IPA_FILE" -d workspace/extracted
+            ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
+            if [ -n "$ROMFS_FILE" ]; then
+              mv "$ROMFS_FILE" workspace/output/romfs.img
+              cd workspace/extracted
+              zip -qry ../output/Game-Small.ipa Payload
+              cd ../..
+              rm -f "$IPA_FILE"
+            else
+              mv "$IPA_FILE" workspace/output/
+            fi
           else
-            cp "$IPA_FILE" workspace/output/
+            mv "$IPA_FILE" workspace/output/
           fi
 
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Native-iOS-Port-NoBC
-          path: |
-            workspace/output/*
-            workspace/**/*.ipa
-            nxnative/**/*.ipa
+      - name: Upload Files to Gofile.io (Bypass GitHub Quota)
+        run: |
+          API_SERVER_URL="https://api.""gofile.io/servers"
+          SERVER=$(curl -s "$API_SERVER_URL" | jq -r '.data.servers[0].name // empty')
+          if [ -n "$SERVER" ]; then
+            UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
+          else
+            UPLOAD_URL="https://upload.""gofile.io/uploadfile"
+          fi
+          echo "=========================================="
+          echo "🚀 UPLOADING TO GOFILE: $UPLOAD_URL"
+          echo "=========================================="
+          for f in workspace/output/*; do
+            if [ -f "$f" ]; then
+              echo "Uploading: $f ..."
+              RES=$(curl -s -F "file=@$f" "$UPLOAD_URL")
+              LINK=$(echo "$RES" | jq -r '.data.downloadPage')
+              echo "✅ FILE: $(basename "$f")"
+              echo "🔗 DOWNLOAD LINK: $LINK"
+              echo "------------------------------------------"
+            fi
+          done
