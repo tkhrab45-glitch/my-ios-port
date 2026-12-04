@@ -82,28 +82,71 @@ jobs:
 
           msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
           if msg:
-              # 1. แทรกข้อความลงในหน้า SwiftUI Settings (เหนือ Game rumble และใต้ชื่อเกม)
+              injected_count = 0
+              # 1. ค้นหาไฟล์ SwiftUI ที่มีหน้า Settings ("Console mode" หรือ "Game rumble")
               for p in glob.glob("nxnative/**/*.swift", recursive=True):
                   s = open(p).read()
-                  modified = False
-                  if "Game rumble" in s:
-                      banner = f"Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).multilineTextAlignment(.center).frame(maxWidth: .infinity) }}\n                "
-                      s = re.sub(r"(Section\s*\{\s*Toggle\(\s*\"Game rumble\")", banner + r"\1", s)
-                      if banner not in s:
-                          s = s.replace("Toggle(\"Game rumble\"", f"Text(\"{msg}\").font(.headline).foregroundColor(.orange)\n                Toggle(\"Game rumble\"")
-                      modified = True
-                  if "publisher" in s and "Play" in s:
-                      s = re.sub(r"Text\(\s*([a-zA-Z0-9_.]+publisher[a-zA-Z0-9_.]*)\s*\)", rf"VStack(spacing: 4) {{ Text(\1); Text(\"{msg}\").font(.caption).bold().foregroundColor(.orange) }}", s)
-                      modified = True
-                  if modified:
+                  if "Console mode" in s or "Game rumble" in s:
+                      print("Found Settings Swift file:", p)
+                      # แทรกป้ายข้อความไว้ด้านบนสุดของ Form / List และเพิ่ม .alert ตอนเปิดหน้าจอ
+                      if "Form {" in s:
+                          s = s.replace("Form {", f"Form {{\n                Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}", 1)
+                          injected_count += 1
+                      elif "List {" in s:
+                          s = s.replace("List {", f"List {{\n                Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}", 1)
+                          injected_count += 1
+                      elif "Section {" in s:
+                          s = s.replace("Section {", f"Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}\n            Section {{", 1)
+                          injected_count += 1
                       open(p, "w").write(s)
-                      print("Injected message into Swift:", p)
 
-              # 2. บังคับเปิดหน้า Settings และสำรอง Alert ใน Objective-C
-              for p in glob.glob("nxnative/**/dm/ios/*.m", recursive=True):
+              # 2. บังคับเปิดหน้า Settings และเด้ง UIAlertController ตอนเปิดแอป (รองรับทุกเวอร์ชัน iOS)
+              for p in glob.glob("nxnative/**/*.{m,mm,swift}", recursive=True):
                   s = open(p).read()
-                  s = re.sub(r"BOOL\s+showSettings\s*=\s*[^;]+;", "BOOL showSettings = YES;", s)
-                  open(p, "w").write(s)
+                  if "showSettings" in s:
+                      s = re.sub(r"(BOOL\s+showSettings\s*=\s*)[^;]+;", r"\1YES;", s)
+                      s = re.sub(r"(var\s+showSettings\s*=\s*)false", r"\1true", s)
+                      open(p, "w").write(s)
+
+                  if "didFinishLaunchingWithOptions" in s and "CustomPortAlert" not in s:
+                      if p.endswith(".swift"):
+                          alert_swift = f"""
+              DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {{
+                  if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                     let root = scene.windows.first?.rootViewController {{
+                      let ac = UIAlertController(title: "แจ้งเตือน", message: "{msg}", preferredStyle: .alert)
+                      ac.addAction(UIAlertAction(title: "ตกลง", style: .default))
+                      root.present(ac, animated: true)
+                  }}
+              }}
+          """
+                          s = re.sub(r"(didFinishLaunchingWithOptions[^{]+\{)", r"\1\n" + alert_swift, s, count=1)
+                          open(p, "w").write(s)
+                          injected_count += 1
+                          print("Injected Swift launch alert into:", p)
+                      else:
+                          alert_objc = f"""
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{{
+                  UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+                  if (!root) {{
+                      for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {{
+                          if (scene.activationState == UISceneActivationStateForegroundActive) {{
+                              root = scene.windows.firstObject.rootViewController;
+                              break;
+                          }}
+                      }}
+                  }}
+                  UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"แจ้งเตือน" message:@"{msg}" preferredStyle:UIAlertControllerStyleAlert];
+                  [ac addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:nil]];
+                  [root presentViewController:ac animated:YES completion:nil];
+              }});
+          """
+                          s = re.sub(r"(didFinishLaunchingWithOptions[^{]+\{)", r"\1\n" + alert_objc, s, count=1)
+                          open(p, "w").write(s)
+                          injected_count += 1
+                          print("Injected ObjC launch alert into:", p)
+
+              print("Total UI injections applied:", injected_count)
           '
 
       - name: Download Game & Keys
@@ -150,39 +193,3 @@ jobs:
           IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
           if [[ "${{ github.event.inputs.split_romfs }}" == Yes* ]]; then
             unzip -q "$IPA_FILE" -d workspace/extracted
-            ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
-            if [ -n "$ROMFS_FILE" ]; then
-              mv "$ROMFS_FILE" workspace/output/romfs.img
-              cd workspace/extracted
-              zip -qry ../output/Game-Small.ipa Payload
-              cd ../..
-              rm -f "$IPA_FILE"
-            else
-              mv "$IPA_FILE" workspace/output/
-            fi
-          else
-            mv "$IPA_FILE" workspace/output/
-          fi
-
-      - name: Upload Files to Gofile.io (Bypass GitHub Quota)
-        run: |
-          API_SERVER_URL="https://api.""gofile.io/servers"
-          SERVER=$(curl -s "$API_SERVER_URL" | jq -r '.data.servers[0].name // empty')
-          if [ -n "$SERVER" ]; then
-            UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
-          else
-            UPLOAD_URL="https://upload.""gofile.io/uploadfile"
-          fi
-          echo "=========================================="
-          echo "🚀 UPLOADING TO GOFILE: $UPLOAD_URL"
-          echo "=========================================="
-          for f in workspace/output/*; do
-            if [ -f "$f" ]; then
-              echo "Uploading: $f ..."
-              RES=$(curl -s -F "file=@$f" "$UPLOAD_URL")
-              LINK=$(echo "$RES" | jq -r '.data.downloadPage')
-              echo "✅ FILE: $(basename "$f")"
-              echo "🔗 DOWNLOAD LINK: $LINK"
-              echo "------------------------------------------"
-            fi
-          done
