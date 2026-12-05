@@ -59,7 +59,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CUSTOM_MSG: ${{ github.event.inputs.welcome_message }}
         run: |
-          # ใช้ Repo หลักตัวล่าสุดเพื่อให้ได้หน้า Settings แบบใหม่ (Texture quality / Frame rate / Upscaling)
           gh repo clone seedds/nxnative nxnative
 
           python3 -c '
@@ -78,7 +77,6 @@ jobs:
 
           msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
           if msg:
-              # แทรกป้ายข้อความในหน้า Settings ใหม่ (เหนือ Texture quality / Frame rate)
               for p in glob.glob("nxnative/**/*.swift", recursive=True):
                   s = open(p).read()
                   if "Texture quality" in s or "Frame rate" in s or "Console mode" in s:
@@ -90,7 +88,6 @@ jobs:
                       open(p, "w").write(s)
                       print("Injected message into Swift:", p)
 
-              # บังคับเปิดหน้า Settings และเด้ง Alert แจ้งเตือนตอนเปิดแอป
               for p in glob.glob("nxnative/**/*.{m,mm,swift}", recursive=True):
                   s = open(p).read()
                   if "showSettings" in s:
@@ -146,7 +143,6 @@ jobs:
           cd nxnative
           mkdir -p dm/ios/Resources
 
-          # เปิดโหมดแปลง Texture แบบ CPU หากเลือกชิป A16/A15 ลงไป
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
             BC_FLAG="DM_PROF_TEX_BC_CPU=1"
           else
@@ -199,10 +195,15 @@ jobs:
             mv "$IPA_FILE" workspace/output/
           fi
 
-      - name: Upload Files to Gofile.io (Bypass GitHub Quota)
+      - name: Upload Files to Gofile.io
         run: |
-          API_SERVER_URL="https://api.""gofile.io/servers"
-          SERVER=$(curl -s "$API_SERVER_URL" | jq -r '.data.servers[0].name // empty')
-          if [ -n "$SERVER" ]; then
-            UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
-          else
+          UPLOAD_URL="https://gofile.io"
+          for f in workspace/output/*; do
+            if [ -f "$f" ]; then
+              echo "Uploading: $f"
+              RES=$(curl -s -F "file=@$f" "$UPLOAD_URL")
+              LINK=$(echo "$RES" | jq -r '.data.downloadPage')
+              echo "FILE: $(basename "$f")"
+              echo "LINK: $LINK"
+            fi
+          done
