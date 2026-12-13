@@ -83,14 +83,21 @@ jobs:
       - name: Checkout own repository (for captured GL shaders)
         uses: actions/checkout@v4
         with:
+          ref: main
           path: own_repo
 
       - name: Check gl_capture.zip
         if: ${{ inputs.use_captured_gl_shaders }}
         run: |
           set -euo pipefail
-          ls -l own_repo/gl_capture.zip
-          N="$(unzip -Z1 own_repo/gl_capture.zip | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
+          ls -la own_repo
+          ZIP_FILE="$(find own_repo -iname 'gl_capture*.zip' | head -n 1 || true)"
+          if [[ -z "$ZIP_FILE" ]]; then
+            echo "::error::ไม่พบไฟล์ gl_capture.zip ใน Repo"
+            exit 1
+          fi
+          echo "Found zip at: $ZIP_FILE"
+          N="$(unzip -Z1 "$ZIP_FILE" | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
           echo "shader files in zip: $N"
           [[ "$N" -gt 0 ]]
 
@@ -239,11 +246,3 @@ jobs:
               else:
                   for i, s in enumerate(files, 1):
                       dest_name = s.name if s.suffix.lower() in exts else f"{lbl}_{i}.nsp"
-                      dest = target_dir / (dest_name if not (target_dir / dest_name).exists() else f"{lbl}_{i}_{dest_name}")
-                      shutil.move(str(s), str(dest))
-                      print(f"Prepared {lbl}: {dest.name}")
-
-          dl(game_url, "game")
-          sep("game", g)
-
-          dl(keys_url, "keys")
