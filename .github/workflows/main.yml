@@ -90,8 +90,10 @@ jobs:
         if: ${{ inputs.use_captured_gl_shaders }}
         run: |
           set -euo pipefail
-          ls -l own_repo/gl_capture.zip
-          N="$(unzip -Z1 own_repo/gl_capture.zip | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
+          ls -la own_repo
+          ZIP_PATH=(own_repo/gl_capture*.zip)
+          ls -l "${ZIP_PATH[0]}"
+          N="$(unzip -Z1 "${ZIP_PATH[0]}" | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
           echo "shader files in zip: $N"
           [[ "$N" -gt 0 ]]
 
