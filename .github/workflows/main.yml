@@ -1,4 +1,4 @@
-name: NxNative - Remove Orange Button Color (Monochrome/Clear)
+name: NxNative - Restore Standard ABXY Buttons & Clear Color
 
 on:
   workflow_dispatch:
@@ -7,15 +7,14 @@ on:
         description: "ลิงก์ไฟล์ .ipa ที่บิลด์เสร็จแล้ว (50MB)"
         required: true
         type: string
-      button_style:
-        description: "รูปแบบสีปุ่มที่ต้องการ"
+      button_color:
+        description: "สีของปุ่ม ABXY ที่สร้างใหม่"
         required: true
         type: choice
-        default: "เอาสีส้มออก (เปลี่ยนเป็นสีขาวใส / โปร่งแสง)"
+        default: "สีขาวใส (โปร่งแสง ไม่มีสีส้ม)"
         options:
-          - "เอาสีส้มออก (เปลี่ยนเป็นสีขาวใส / โปร่งแสง)"
-          - "เอาสีส้มออก + จางมากๆ (ใสกลืนไปกับจอ)"
-          - "ซ่อนปุ่มทั้งหมด (เหลือแค่สัมผัสล่องหน)"
+          - "สีขาวใส (โปร่งแสง ไม่มีสีส้ม)"
+          - "สีขาวใสจางมาก (ใสกลืนไปกับจอ)"
 
 jobs:
   patch-ipa:
@@ -77,30 +76,64 @@ jobs:
           python "$WORK/dl.py" "$IPA_URL" "$WORK/input.ipa"
           ls -lh "$WORK/input.ipa"
 
-      - name: Strip orange color from buttons & repack IPA
+      - name: Replace custom Naruto icons with clean ABXY & strip orange
         env:
-          BTN_STYLE: ${{ inputs.button_style }}
+          BTN_COLOR: ${{ inputs.button_color }}
         shell: bash
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/patch_work"
 
-          cat << 'EOF' > "$WORK/remove_color.py"
-          import os, plistlib, re, shutil, struct, tempfile, zipfile
+          cat << 'EOF' > "$WORK/restore_abxy.py"
+          import os, plistlib, shutil, struct, tempfile, zipfile
           from pathlib import Path
-          from PIL import Image
+          from PIL import Image, ImageDraw, ImageFont
 
           work = Path(os.environ["RUNNER_TEMP"]) / "patch_work"
           ipa_in = work / "input.ipa"
-          ipa_out = work / "NxNative-Clear-Buttons.ipa"
-          style = os.environ.get("BTN_STYLE", "")
+          ipa_out = work / "NxNative-Standard-ABXY.ipa"
+          style = os.environ.get("BTN_COLOR", "")
+          target_alpha = 0.16 if "จางมาก" in style else 0.32
 
-          if "ซ่อนปุ่มทั้งหมด" in style:
-              target_alpha = 0.01
-          elif "จางมากๆ" in style:
-              target_alpha = 0.15
-          else:
-              target_alpha = 0.30
+          def make_button_png(size, label, alpha_ratio):
+              w, h = size
+              im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+              draw = ImageDraw.Draw(im)
+              stroke_alpha = int(255 * min(1.0, alpha_ratio * 2.2))
+              fill_alpha = int(255 * (alpha_ratio * 0.35))
+              pad = max(2, int(min(w, h) * 0.06))
+              stroke_w = max(2, int(min(w, h) * 0.04))
+
+              draw.ellipse(
+                  [pad, pad, w - pad - 1, h - pad - 1],
+                  fill=(255, 255, 255, fill_alpha),
+                  outline=(255, 255, 255, stroke_alpha),
+                  width=stroke_w
+              )
+
+              if label:
+                  font_size = int(min(w, h) * 0.45)
+                  font = None
+                  for fpath in (
+                      "/System/Library/Fonts/Helvetica.ttc",
+                      "/System/Library/Fonts/SFNS.ttf",
+                      "/Library/Fonts/Arial.ttf",
+                  ):
+                      if os.path.exists(fpath):
+                          try:
+                              font = ImageFont.truetype(fpath, font_size)
+                              break
+                          except Exception:
+                              pass
+                  if font is None:
+                      font = ImageFont.load_default()
+
+                  bbox = draw.textbbox((0, 0), label, font=font)
+                  tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                  tx = (w - tw) / 2 - bbox[0]
+                  ty = (h - th) / 2 - bbox[1]
+                  draw.text((tx, ty), label, fill=(255, 255, 255, stroke_alpha), font=font)
+              return im
 
           with tempfile.TemporaryDirectory() as tmpdir:
               tmp = Path(tmpdir)
@@ -112,29 +145,52 @@ jobs:
                   raise SystemExit("Invalid IPA: Payload/*.app not found")
               app_dir = app_dirs[0]
 
-              # 1. Convert any PNG button assets to white monochrome with adjusted alpha
-              png_patched = 0
-              for png in app_dir.rglob("*.png"):
+              # Inspect and replace PNG button assets
+              replaced_count = 0
+              button_map = {
+                  "btn_a": "A", "button_a": "A", "_a.": "A", "_a@": "A",
+                  "btn_b": "B", "button_b": "B", "_b.": "B", "_b@": "B",
+                  "btn_x": "X", "button_x": "X", "_x.": "X", "_x@": "X",
+                  "btn_y": "Y", "button_y": "Y", "_y.": "Y", "_y@": "Y",
+              }
+
+              for png in sorted(app_dir.rglob("*.png")):
                   name = png.name.lower()
-                  if "appicon" in name or "launch" in name or "splash" in name:
+                  if any(skip in name for skip in ("appicon", "launch", "splash", "logo")):
                       continue
                   try:
                       im = Image.open(png).convert("RGBA")
-                      r, g, b, a = im.split()
-                      # Check if image has orange pixels (high R, medium G, low B)
-                      pixels = im.getdata()
-                      has_orange = any(px[3] > 10 and px[0] > 150 and px[2] < 100 for px in pixels)
-                      if has_orange or any(k in name for k in ("touch", "pad", "btn", "button", "stick", "dpad", "overlay", "joy")):
-                          white = Image.new("L", im.size, 255)
-                          new_a = a.point(lambda p: int(p * (target_alpha / 0.38)) if p > 0 else 0)
-                          im_clear = Image.merge("RGBA", (white, white, white, new_a))
-                          im_clear.save(png)
-                          png_patched += 1
-                  except Exception:
-                      pass
-              print(f"Converted {png_patched} PNG textures to clear white.")
+                      w, h = im.size
+                      matched_label = None
+                      for key, lbl in button_map.items():
+                          if key in name:
+                              matched_label = lbl
+                              break
 
-              # 2. Patch executable binary for hardcoded orange RGB floats & alpha
+                      # Check if it's a square-ish button/icon with orange pixels
+                      pixels = list(im.getdata())
+                      has_orange = any(px[3] > 15 and px[0] > 150 and px[2] < 100 for px in pixels)
+                      is_ui_asset = any(k in name for k in ("touch", "pad", "btn", "button", "stick", "dpad", "overlay", "joy", "icon"))
+
+                      if matched_label:
+                          new_im = make_button_png((w, h), matched_label, target_alpha)
+                          new_im.save(png)
+                          replaced_count += 1
+                          print(f"Replaced {png.name} -> clean '{matched_label}' button")
+                      elif has_orange or is_ui_asset:
+                          # Strip orange color to clean white monochrome
+                          r, g, b, a = im.split()
+                          white = Image.new("L", (w, h), 255)
+                          new_a = a.point(lambda p: int(p * (target_alpha / 0.38)) if p > 0 else 0)
+                          Image.merge("RGBA", (white, white, white, new_a)).save(png)
+                          replaced_count += 1
+                          print(f"Cleared orange tint in {png.name}")
+                  except Exception as e:
+                      print(f"Skip {png.name}: {e}")
+
+              print(f"Total PNG assets updated: {replaced_count}")
+
+              # Patch executable binary for hardcoded orange colors & SF Symbols (flame/kunai/etc.)
               plist_path = app_dir / "Info.plist"
               exec_name = None
               if plist_path.exists():
@@ -145,12 +201,28 @@ jobs:
                   bin_path = app_dir / exec_name
                   data = bytearray(bin_path.read_bytes())
 
-                  # Replace common orange RGB float triplets (R ~ 0.9-1.0, G ~ 0.4-0.7, B ~ 0.0-0.25) with white (1.0, 1.0, 1.0)
+                  # Replace SF Symbol names if custom icons were drawn via SF Symbols
+                  sf_replacements = {
+                      b"flame.fill": b"b.circle  ",
+                      b"flame": b"b.cir",
+                      b"tornado": b"x.circl",
+                      b"hurricane": b"x.circle ",
+                      b"sparkles": b"y.circle",
+                      b"bolt.fill": b"a.circle ",
+                  }
+                  sf_hits = 0
+                  for old_s, new_s in sf_replacements.items():
+                      if len(old_s) == len(new_s):
+                          cnt = data.count(old_s)
+                          if cnt > 0:
+                              data = data.replace(old_s, new_s)
+                              sf_hits += cnt
+
+                  # Replace orange float/double RGB triplets with white
                   one_f = struct.pack("<f", 1.0)
                   one_d = struct.pack("<d", 1.0)
                   color_hits = 0
 
-                  # Scan 32-bit float triplets
                   for i in range(0, len(data) - 12, 4):
                       r, g, b = struct.unpack("<fff", data[i:i+12])
                       if (0.85 <= r <= 1.0) and (0.35 <= g <= 0.75) and (0.0 <= b <= 0.25):
@@ -159,7 +231,6 @@ jobs:
                               data[i:i+12] = one_f * 3
                               color_hits += 1
 
-                  # Scan 64-bit double triplets (ARM64 ObjC literals often use double)
                   for i in range(0, len(data) - 24, 8):
                       r, g, b = struct.unpack("<ddd", data[i:i+24])
                       if (0.85 <= r <= 1.0) and (0.35 <= g <= 0.75) and (0.0 <= b <= 0.25):
@@ -168,23 +239,9 @@ jobs:
                               data[i:i+24] = one_d * 3
                               color_hits += 1
 
-                  # Also update alpha constants if requested
-                  alpha_hits = 0
-                  for tf in (struct.pack("<f", 0.38), struct.pack("<f", 0.50)):
-                      idx = 0
-                      while True:
-                          pos = data.find(tf, idx)
-                          if pos == -1:
-                              break
-                          window = data[max(0, pos - 2048): min(len(data), pos + 2048)]
-                          if any(s in window for s in (b"alpha", b"UIButton", b"Gamepad", b"Touch", b"Overlay")):
-                              data[pos:pos+4] = struct.pack("<f", target_alpha)
-                              alpha_hits += 1
-                          idx = pos + 4
-
-                  if color_hits > 0 or alpha_hits > 0:
+                  if sf_hits > 0 or color_hits > 0:
                       bin_path.write_bytes(data)
-                      print(f"Patched executable: {color_hits} orange colors -> white, {alpha_hits} alpha values -> {target_alpha}")
+                      print(f"Binary patched: {sf_hits} symbol strings, {color_hits} orange colors -> white")
 
               with zipfile.ZipFile(ipa_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for item in sorted(tmp.rglob("*")):
@@ -194,13 +251,13 @@ jobs:
           print("Repacked IPA successfully.")
           EOF
 
-          python "$WORK/remove_color.py"
-          ls -lh "$WORK/NxNative-Clear-Buttons.ipa"
+          python "$WORK/restore_abxy.py"
+          ls -lh "$WORK/NxNative-Standard-ABXY.ipa"
 
       - name: Upload Patched IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NxNative-IPA-Clear-Buttons
-          path: ${{ runner.temp }}/patch_work/NxNative-Clear-Buttons.ipa
+          name: NxNative-IPA-Standard-ABXY
+          path: ${{ runner.temp }}/patch_work/NxNative-Standard-ABXY.ipa
           compression-level: 0
           retention-days: 7
