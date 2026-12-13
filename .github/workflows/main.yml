@@ -90,8 +90,12 @@ jobs:
         if: ${{ inputs.use_captured_gl_shaders }}
         run: |
           set -euo pipefail
-          ls -la own_repo
-          ZIP_PATH=(own_repo/gl_capture*.zip)
+          shopt -s nullglob
+          ZIP_PATH=(own_repo/*.zip)
+          if [[ ${#ZIP_PATH[@]} -eq 0 ]]; then
+            echo "::error::ไม่พบไฟล์ .zip ใน Repo"
+            exit 1
+          fi
           ls -l "${ZIP_PATH[0]}"
           N="$(unzip -Z1 "${ZIP_PATH[0]}" | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
           echo "shader files in zip: $N"
@@ -243,4 +247,3 @@ jobs:
                   for i, s in enumerate(files, 1):
                       dest_name = s.name if s.suffix.lower() in exts else f"{lbl}_{i}.nsp"
                       dest = target_dir / (dest_name if not (target_dir / dest_name).exists() else f"{lbl}_{i}_{dest_name}")
-                      shutil.move(str(s), str(dest))
