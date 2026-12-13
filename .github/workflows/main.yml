@@ -1,209 +1,656 @@
-name: NxNative-NoBC - IPA Builder (Latest UI + 60FPS + Message + Gofile)
+name: NxNative Private Build (GL capture)
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Google Drive link for game (.nsp / .xci / .zip)'
-        required: true
+        description: "🔗 ลิงก์ไฟล์เกมของคุณ (เว้นว่าง = ใช้ Secret GAME_URL)"
+        required: false
+        type: string
+        default: ""
       keys_url:
-        description: 'Google Drive link for prod.keys'
-        required: true
-      welcome_message:
-        description: 'Custom text shown in Game Settings before Play'
+        description: "🔑 ลิงก์ prod.keys ของคุณ (เว้นว่าง = ใช้ Secret KEYS_URL)"
         required: false
-        default: 'ห้ามนำไปขายเกมนี้แจกฟรี แอดทอส'
+        type: string
+        default: ""
+      update_url:
+        description: "⬆️ ลิงก์อัปเดต (ถ้ามี)"
+        required: false
+        type: string
+        default: ""
       device:
-        description: 'Choose target chip / texture path'
+        description: "📱 รุ่นชิป (A16 หรือต่ำกว่า เลือก no-bc)"
+        required: true
         type: choice
-        default: 'A16 / A15 (iPhone 14) or older (no-bc)'
+        default: "A16 / A15 / A14 or older (no-bc)"
         options:
-          - 'A16 / A15 (iPhone 14) or older (no-bc)'
-          - 'A17 Pro / M3 or newer (Native)'
-      profile_id:
-        description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
-        required: false
-        default: ''
-      mod_title_id:
-        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
-        required: false
-        default: ''
+          - "A16 / A15 / A14 or older (no-bc)"
+          - "A17 Pro / M3 or newer (Native)"
       performance_preset:
-        description: 'NX2Apple env.txt preset (Handheld + Render Scale + 60FPS)'
+        description: "⚡ โหมดความแรง / ประหยัด RAM"
+        required: true
         type: choice
-        default: 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
+        default: "Low RAM Saver (Handheld 0.65x 30FPS)"
         options:
-          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
-          - 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
-          - 'Balanced 60FPS (Handheld 0.85x 60FPS - Recommended for 6GB-8GB RAM)'
-          - 'Full Quality 60FPS (Docked 1.0x 60FPS - Best for 8GB+ RAM)'
-      split_romfs:
-        description: 'Separate romfs.img for small IPA? (Recommended)'
-        type: choice
-        default: 'No - Single All-in-One IPA'
-        options:
-          - 'Yes - Small IPA + Separate romfs.img'
-          - 'No - Single All-in-One IPA'
+          - "Low RAM Saver (Handheld 0.65x 30FPS)"
+          - "Balanced (Handheld 0.85x)"
+          - "Full Quality (Default)"
+      profile_id:
+        description: "🎮 Game Title ID (16 หลัก ไม่บังคับ - เว้นว่างเพื่อตรวจจับอัตโนมัติ)"
+        required: false
+        type: string
+        default: ""
+      use_captured_gl_shaders:
+        description: "✨ ใช้ไฟล์ GLSL ที่แคปจากเครื่องจริง (gl_capture.zip ใน Repo) สร้างรอบที่ 2"
+        required: true
+        type: boolean
+        default: true
+      patch_gl_bc:
+        description: "🩹 แพตช์โค้ด GL ให้ถอดรหัส BC1-BC5 บน CPU (แนะนำสำหรับชิป A16 หรือเก่ากว่า)"
+        required: true
+        type: boolean
+        default: true
+      extra_env:
+        description: "⚙️ ตั้งค่า DM_ เพิ่มเติม คั่นด้วย ; (เช่น DM_PSO_PREBUILD=0;DM_FPS_TARGET=30)"
+        required: false
+        type: string
+        default: ""
+      diagnostics_only:
+        description: "🔍 เก็บเฉพาะข้อมูลตรวจสอบระบบ (ไม่โหลดเกม ไม่สร้าง IPA)"
+        required: true
+        type: boolean
+        default: false
 
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 360
+
     steps:
-      - name: Install Dependencies
+      - name: Hide links in logs
         run: |
-          brew install xcodegen zstd glslang jq
-          python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          jq -r '.inputs.game_url // "", .inputs.keys_url // "", .inputs.update_url // ""' "$GITHUB_EVENT_PATH" | tr ', ' '\n\n' |
+          while IFS= read -r u; do [[ -z "$u" ]] || echo "::add-mask::$u"; done
 
-      - name: Clone Latest nxnative & Inject Settings Message
+      - name: Require a private repository
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error::repo นี้เป็น Public ให้ใช้ repo แบบ Private"
+          exit 1
+
+      - name: Checkout own repository (for captured GL shaders)
+        uses: actions/checkout@v4
+        with:
+          path: own_repo
+
+      - name: Check gl_capture.zip
+        if: ${{ inputs.use_captured_gl_shaders }}
+        run: |
+          set -euo pipefail
+          ls -l own_repo/gl_capture.zip
+          N="$(unzip -Z1 own_repo/gl_capture.zip | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
+          echo "shader files in zip: $N"
+          [[ "$N" -gt 0 ]]
+
+      - name: Clean disk space
+        shell: bash
+        run: sudo rm -rf /Applications/Xcode_15*.app /Applications/Xcode_14*.app /Users/runner/Library/Developer/CoreSimulator/Volumes/* /Users/runner/hostedtoolcache/Android || true
+
+      - name: Checkout No-BC repository
+        if: startsWith(inputs.device, 'A16')
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: no-bc
+          path: nxnative
+
+      - name: Checkout Native repository
+        if: startsWith(inputs.device, 'A17')
+        uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: main
+          path: nxnative
+
+      - name: Select newest Xcode if available
+        shell: bash
+        run: |
+          set -euo pipefail
+          BEST="$(ls -d /Applications/Xcode*27*.app /Applications/Xcode*16*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$BEST" ]]; then
+            echo "Selecting $BEST"
+            sudo xcode-select -s "$BEST/Contents/Developer"
+            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -downloadComponent MetalToolchain || true
+          brew install xcodegen zstd spirv-cross glslang unar jq
+          python -m pip install --upgrade pip
+          python -m pip install lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+
+      - name: Record diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          BUILD_SCRIPT="$(find nxnative -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
+          echo "build script: $BUILD_SCRIPT" | tee "$D/build_script.txt"
+          if [[ -n "$BUILD_SCRIPT" ]]; then
+            python "$BUILD_SCRIPT" --help > "$D/build_help.txt" 2>&1 || true
+          fi
+          (cd nxnative && git log -1 --format='%H %cd') > "$D/source_commit.txt" 2>&1 || true
+          { xcodebuild -version; xcrun metal --version || true; } > "$D/tools.txt" 2>&1 || true
+          ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
+
+      - name: Download & Extract Game, Keys, Updates, DLC, and Mods
+        if: ${{ !inputs.diagnostics_only }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CUSTOM_MSG: ${{ github.event.inputs.welcome_message }}
+          GAME_URL: ${{ inputs.game_url || secrets.Game_URL }}
+          KEYS_URL: ${{ inputs.keys_url || secrets.Keys_URL }}
+          UPDATE_URL: ${{ inputs.update_url || secrets.Update_URL }}
+          DLC_URL: ${{ secrets.DLC_URL }}
+          MOD_URL: ${{ secrets.Mod_URL }}
+        shell: bash
         run: |
-          gh repo clone seedds/nxnative nxnative
+          set -euo pipefail
+          W="$RUNNER_TEMP/w"
+          G="$RUNNER_TEMP/GameFiles"
+          M="$RUNNER_TEMP/ModFiles"
+          mkdir -p "$W/dl" "$G" "$M"
 
-          python3 -c '
-          import glob, re, os
+          python3 - <<'PY'
+          import os, re, shutil, subprocess
+          from pathlib import Path
+          from urllib.parse import urlparse, parse_qs
 
-          for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
-              s = open(p).read()
-              s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
-              s = s.replace("sc.reactiveMaskTextureUsage", "0")
-              open(p, "w").write(s)
+          w = Path(os.environ["RUNNER_TEMP"]) / "w"
+          g = Path(os.environ["RUNNER_TEMP"]) / "GameFiles"
+          m_dir = Path(os.environ["RUNNER_TEMP"]) / "ModFiles"
 
-          for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
-              lines = open(p).readlines()
-              lines = [l for l in lines if "deviceMotionBody" not in l]
-              open(p, "w").writelines(lines)
+          game_url = os.environ.get("GAME_URL", "").strip()
+          keys_url = os.environ.get("KEYS_URL", "").strip()
+          if not game_url or not keys_url:
+              raise SystemExit("::error::กรุณาใส่ลิงก์เกม (game_url) และลิงก์ prod.keys (keys_url) หรือตั้งค่าใน GitHub Secrets")
 
-          msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
-          if msg:
-              for p in glob.glob("nxnative/**/*.swift", recursive=True):
-                  s = open(p).read()
-                  if "Texture quality" in s or "Frame rate" in s or "Console mode" in s:
-                      banner = f"Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}\n                "
-                      if "Form {" in s:
-                          s = s.replace("Form {", f"Form {{\n                {banner}", 1)
-                      elif "List {" in s:
-                          s = s.replace("List {", f"List {{\n                {banner}", 1)
-                      open(p, "w").write(s)
-                      print("Injected message into Swift:", p)
+          def dl(raw, pfx):
+              urls = [x.strip() for x in re.split(r"[\n,\s]+", raw) if x.strip()]
+              for i, u in enumerate(urls, 1):
+                  p = urlparse(u)
+                  q = parse_qs(p.query)
+                  m = re.search(r"/file/d/([^/]+)", p.path) if "google" in p.netloc.lower() else None
+                  fid = m.group(1) if m else (q["id"][0] if q.get("id") else (u if re.fullmatch(r"[-A-Za-z0-9_]{20,}", u) else None))
+                  d = w / "dl" / f"{pfx}_{i}"
+                  d.mkdir(parents=True, exist_ok=True)
+                  print(f"Downloading {pfx} part {i}...")
+                  if fid:
+                      subprocess.run(["gdown", fid, "-O", str(d) + "/"], check=True)
+                  else:
+                      fname = os.path.basename(p.path) or f"{pfx}_{i}.bin"
+                      subprocess.run(["curl", "-fL", "--retry", "3", u, "-o", str(d / fname)], check=True)
 
-              for p in glob.glob("nxnative/**/*.{m,mm,swift}", recursive=True):
-                  s = open(p).read()
-                  if "showSettings" in s:
-                      s = re.sub(r"(BOOL\s+showSettings\s*=\s*)[^;]+;", r"\1YES;", s)
-                      s = re.sub(r"(var\s+showSettings\s*=\s*)false", r"\1true", s)
-                      open(p, "w").write(s)
+          def sep(lbl, target_dir):
+              st = w / f"st_{lbl}"
+              st.mkdir(parents=True, exist_ok=True)
+              for pd in sorted((w / "dl").glob(f"{lbl}_*")):
+                  for f in pd.iterdir():
+                      if f.is_file():
+                          shutil.move(str(f), str(st / f.name))
+              files = sorted(st.iterdir())
+              if not files:
+                  return
 
-                  if "didFinishLaunchingWithOptions" in s and "CustomPortAlert" not in s:
-                      if p.endswith(".swift"):
-                          alert_swift = f"""
-              DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {{
-                  if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                     let root = scene.windows.first?.rootViewController {{
-                      let ac = UIAlertController(title: "แจ้งเตือน", message: "{msg}", preferredStyle: .alert)
-                      ac.addAction(UIAlertAction(title: "ตกลง", style: .default))
-                      root.present(ac, animated: true)
-                  }}
-              }}
-          """
-                          s = re.sub(r"(didFinishLaunchingWithOptions[^{]+\{)", r"\1\n" + alert_swift, s, count=1)
-                          open(p, "w").write(s)
-                      else:
-                          alert_objc = f"""
-              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{{
-                  UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
-                  if (!root) {{
-                      for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {{
-                          if (scene.activationState == UISceneActivationStateForegroundActive) {{
-                              root = scene.windows.firstObject.rootViewController;
-                              break;
-                          }}
-                      }}
-                  }}
-                  UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"แจ้งเตือน" message:@"{msg}" preferredStyle:UIAlertControllerStyleAlert];
-                  [ac addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:nil]];
-                  [root presentViewController:ac animated:YES completion:nil];
-              }});
-          """
-                          s = re.sub(r"(didFinishLaunchingWithOptions[^{]+\{)", r"\1\n" + alert_objc, s, count=1)
-                          open(p, "w").write(s)
-          '
+              if lbl == "mod":
+                  arc = next((f for f in files if f.suffix.lower() in {".zip", ".rar", ".7z", ".001"} or re.search(r"\.part0*1\.rar$", f.name.lower())), None)
+                  if arc:
+                      subprocess.run(["unar", "-o", str(target_dir), str(arc)], check=True)
+                  else:
+                      for f in files:
+                          shutil.copy2(f, target_dir / f.name)
+                  return
 
-      - name: Download Game & Keys
+              exts = {".nsp", ".xci", ".nsz", ".xcz", ".nup"}
+              arc = next((f for f in files if f.suffix.lower() in {".zip", ".rar", ".7z", ".001"} or re.search(r"\.part0*1\.rar$", f.name.lower())), None)
+              if arc:
+                  ed = w / f"ex_{lbl}"
+                  ed.mkdir(parents=True, exist_ok=True)
+                  subprocess.run(["unar", "-o", str(ed), str(arc)], check=True)
+                  for p in sorted(x for x in ed.rglob("*") if x.is_file() and x.suffix.lower() in exts):
+                      dest = target_dir / (p.name if not (target_dir / p.name).exists() else f"{lbl}_{p.name}")
+                      shutil.move(str(p), str(dest))
+                      print(f"Prepared {lbl}: {dest.name}")
+              else:
+                  for i, s in enumerate(files, 1):
+                      dest_name = s.name if s.suffix.lower() in exts else f"{lbl}_{i}.nsp"
+                      dest = target_dir / (dest_name if not (target_dir / dest_name).exists() else f"{lbl}_{i}_{dest_name}")
+                      shutil.move(str(s), str(dest))
+                      print(f"Prepared {lbl}: {dest.name}")
+
+          dl(game_url, "game")
+          sep("game", g)
+
+          dl(keys_url, "keys")
+          key_file = next((w / "dl" / "keys_1").rglob("*"))
+          shutil.copy2(key_file, w / "prod.keys")
+
+          for lbl, env_key in [("update", "UPDATE_URL"), ("dlc", "DLC_URL")]:
+              val = os.environ.get(env_key, "").strip()
+              if val:
+                  dl(val, lbl)
+                  sep(lbl, g)
+
+          mod_val = os.environ.get("MOD_URL", "").strip()
+          if mod_val:
+              dl(mod_val, "mod")
+              sep("mod", m_dir)
+          PY
+
+          chmod 600 "$W/prod.keys"
+          ls -la "$G"
+
+      - name: Patch Xcode compatibility & Build unsigned IPA (Separate RomFS + GL BC Patch)
+        if: ${{ !inputs.diagnostics_only }}
+        env:
+          DM_GAME: ${{ inputs.profile_id }}
+          PRESET: ${{ inputs.performance_preset }}
+          DEV: ${{ inputs.device }}
+          EXTRA_ENV: ${{ inputs.extra_env }}
+          USE_CAP: ${{ inputs.use_captured_gl_shaders }}
+          PATCH_GL: ${{ inputs.patch_gl_bc }}
+          WORKSPACE: ${{ github.workspace }}
+        shell: bash
         run: |
-          mkdir -p workspace/keys workspace/game
-          gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
-          cd workspace/game
-          gdown "${{ github.event.inputs.game_url }}"
-          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          MOD_DIR="$RUNNER_TEMP/ModFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+          KEYS="$RUNNER_TEMP/w/prod.keys"
+          ENVF="$RUNNER_TEMP/bc.env"
+          D="$RUNNER_TEMP/diag"
+          GLPATCH="$RUNNER_TEMP/glpatch"
+          mkdir -p "$D" "$GLPATCH"
 
-      - name: Configure Preset & Build IPA
-        run: |
+          # 1. แพตช์แก้บั๊กคอมไพล์บน Xcode เวอร์ชันใหม่
           cd nxnative
-          mkdir -p dm/ios/Resources
+          python3 - <<'PY'
+          import glob
+          bad = (
+              "reactiveMaskTextureUsage", "reactiveTextureUsage",
+              "outputResolutionMotionVectorsEnabled", "colorContentOffset",
+              "depthContentOffset", "motionContentOffset",
+              "reactiveMaskContentOffset", "outputOffset"
+          )
+          for p in glob.glob("**/*nvn_mtl.m", recursive=True):
+              lines = open(p, errors="replace").read().splitlines(keepends=True)
+              open(p, "w").write("".join(
+                  l[:len(l)-len(l.lstrip())] + "u = sc.reactiveTextureUsage;\n"
+                  if "else u = sc.reactiveTextureUsage;" in l
+                  else ("// " + l if any(b in l for b in bad) and not l.lstrip().startswith("//") else l)
+                  for l in lines
+              ))
+          for p in glob.glob("**/*DmGamepad.m", recursive=True):
+              lines = open(p, errors="replace").read().splitlines(keepends=True)
+              open(p, "w").write("".join(
+                  ("// " + l if "deviceMotionBody" in l and not l.lstrip().startswith("//") else l)
+                  for l in lines
+              ))
+          PY
 
-          if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            BC_FLAG="DM_PROF_TEX_BC_CPU=1"
-          else
-            BC_FLAG="DM_PROF_TEX_BC_CPU=0"
+          CHAIN="$(find . -name dmsh_chain.py -type f -print -quit)"
+          if [[ -n "$CHAIN" ]]; then
+            python "$CHAIN" --update-lock || true
+            python "$CHAIN" --header || true
           fi
 
-          PRESET="${{ github.event.inputs.performance_preset }}"
-          if [[ "$PRESET" == "Low RAM Saver"* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=30\n${BC_FLAG}\n" > dm/ios/Resources/env.txt
-          elif [[ "$PRESET" == "Low RAM 60FPS"* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=60\nDM_VSYNC=0\n${BC_FLAG}\n" > dm/ios/Resources/env.txt
-          elif [[ "$PRESET" == "Balanced 60FPS"* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_FPS_LIMIT=60\nDM_VSYNC=0\n${BC_FLAG}\n" > dm/ios/Resources/env.txt
-          else
-            printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_FPS_LIMIT=60\nDM_VSYNC=0\n${BC_FLAG}\n" > dm/ios/Resources/env.txt
-          fi
+          # 2. เตรียมสคริปต์แพตช์ CPU BC Decoder สำหรับ OpenGL
+          cat > "$GLPATCH/nobc_core.h" <<'NOBC_CORE_EOF'
+          /* CPU decoders for BC1/BC2/BC3/BC4/BC5 (unsigned). Self contained. */
+          static inline void nobc_c565(uint16_t c, uint8_t *o) {
+              unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+              o[0] = (uint8_t)((r << 3) | (r >> 2));
+              o[1] = (uint8_t)((g << 2) | (g >> 4));
+              o[2] = (uint8_t)((b << 3) | (b >> 2));
+          }
+          static void nobc_color_block(const uint8_t *b, uint8_t out[16][4], int four_color) {
+              uint16_t c0 = (uint16_t)(b[0] | (b[1] << 8)), c1 = (uint16_t)(b[2] | (b[3] << 8));
+              uint32_t bits = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+              uint8_t col[4][4];
+              nobc_c565(c0, col[0]); nobc_c565(c1, col[1]);
+              col[0][3] = col[1][3] = 255;
+              if (c0 > c1 || four_color) {
+                  for (int i = 0; i < 3; i++) {
+                      col[2][i] = (uint8_t)((2 * col[0][i] + col[1][i]) / 3);
+                      col[3][i] = (uint8_t)((col[0][i] + 2 * col[1][i]) / 3);
+                  }
+                  col[2][3] = col[3][3] = 255;
+              } else {
+                  for (int i = 0; i < 3; i++) {
+                      col[2][i] = (uint8_t)((col[0][i] + col[1][i]) / 2);
+                      col[3][i] = 0;
+                  }
+                  col[2][3] = 255; col[3][3] = 0;
+              }
+              for (int i = 0; i < 16; i++) {
+                  const uint8_t *s = col[(bits >> (2 * i)) & 3];
+                  out[i][0] = s[0]; out[i][1] = s[1]; out[i][2] = s[2]; out[i][3] = s[3];
+              }
+          }
+          static void nobc_chan_block(const uint8_t *b, uint8_t out[16]) {
+              uint8_t a0 = b[0], a1 = b[1], pal[8];
+              uint64_t bits = 0;
+              for (int i = 0; i < 6; i++) bits |= (uint64_t)b[2 + i] << (8 * i);
+              pal[0] = a0; pal[1] = a1;
+              if (a0 > a1) {
+                  for (int i = 1; i <= 6; i++) pal[1 + i] = (uint8_t)(((7 - i) * a0 + i * a1) / 7);
+              } else {
+                  for (int i = 1; i <= 4; i++) pal[1 + i] = (uint8_t)(((5 - i) * a0 + i * a1) / 5);
+                  pal[6] = 0; pal[7] = 255;
+              }
+              for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (3 * i)) & 7];
+          }
+          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
+              int bpp = (kind <= 3) ? 4 : (kind == 4 ? 1 : 2);
+              int bsz = (kind == 1 || kind == 4) ? 8 : 16;
+              uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+              if (kind < 1 || kind > 5) return -1;
+              for (uint32_t by = 0; by < bh; by++) {
+                  for (uint32_t bx = 0; bx < bw; bx++) {
+                      const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
+                      uint8_t px[16][4];
+                      uint8_t ch0[16], ch1[16];
+                      if (kind == 1) nobc_color_block(b, px, 0);
+                      else if (kind == 2) {
+                          nobc_color_block(b + 8, px, 1);
+                          for (int i = 0; i < 16; i++) {
+                              unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
+                              px[i][3] = (uint8_t)(n * 17);
+                          }
+                      } else if (kind == 3) {
+                          nobc_color_block(b + 8, px, 1);
+                          nobc_chan_block(b, ch0);
+                          for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                      } else if (kind == 4) {
+                          nobc_chan_block(b, ch0);
+                      } else {
+                          nobc_chan_block(b, ch0);
+                          nobc_chan_block(b + 8, ch1);
+                      }
+                      for (int j = 0; j < 4; j++) {
+                          uint32_t y = by * 4 + (uint32_t)j;
+                          if (y >= h) break;
+                          for (int i = 0; i < 4; i++) {
+                              uint32_t x = bx * 4 + (uint32_t)i;
+                              if (x >= w) break;
+                              uint8_t *d = dst + ((size_t)y * w + x) * bpp;
+                              int k = j * 4 + i;
+                              if (kind <= 3) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                              else if (kind == 4) d[0] = ch0[k];
+                              else { d[0] = ch0[k]; d[1] = ch1[k]; }
+                          }
+                      }
+                  }
+              }
+              return 0;
+          }
+          NOBC_CORE_EOF
 
-          if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
-            mkdir -p "mods/${{ github.event.inputs.mod_title_id }}"
-            cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
-          fi
+          cat > "$GLPATCH/apply_gl_nobc.py" <<'NOBC_PATCH_PY_EOF'
+          import sys
+          from pathlib import Path
 
-          EXTRA_ARGS="--allow-other-metal"
-          if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
-            EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
-          fi
-          if [ -n "${{ github.event.inputs.profile_id }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
-          fi
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/gl/hle_gl.m")
+          if not path.exists():
+              print("hle_gl.m not found, skipping"); sys.exit(1)
+          src = path.read_text(encoding="utf-8")
+          if "nobc_gl(void)" in src:
+              print("already patched"); sys.exit(0)
 
-          python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
+          HELPERS = r'''// ---- GPUs without BC textures (A16/A15 and older): BC1-BC5 are decoded on the CPU ----
+          static int nobc_gl(void) {
+              static int v = -1;
+              if (v < 0) {
+                  const char *e = getenv("DM_GL_BC_CPU");
+                  v = (e && *e) ? (strcmp(e, "0") != 0) : ![g_dev supportsBCTextureCompression];
+              }
+              return v;
+          }
+          static int nobc_kind(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB: return 1;
+              case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC2_RGBA_sRGB: return 2;
+              case MTLPixelFormatBC3_RGBA: case MTLPixelFormatBC3_RGBA_sRGB: return 3;
+              case MTLPixelFormatBC4_RUnorm: return 4;
+              case MTLPixelFormatBC5_RGUnorm: return 5;
+              case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatBC5_RGSnorm:
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat:
+              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 9;
+              default: return 0;
+              }
+          }
+          static MTLPixelFormat nobc_pf(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC3_RGBA: case MTLPixelFormatBC7_RGBAUnorm: return MTLPixelFormatRGBA8Unorm;
+              case MTLPixelFormatBC1_RGBA_sRGB: case MTLPixelFormatBC2_RGBA_sRGB: case MTLPixelFormatBC3_RGBA_sRGB: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return MTLPixelFormatRGBA8Unorm_sRGB;
+              case MTLPixelFormatBC4_RUnorm: return MTLPixelFormatR8Unorm;
+              case MTLPixelFormatBC4_RSnorm: return MTLPixelFormatR8Snorm;
+              case MTLPixelFormatBC5_RGUnorm: return MTLPixelFormatRG8Unorm;
+              case MTLPixelFormatBC5_RGSnorm: return MTLPixelFormatRG8Snorm;
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat: return MTLPixelFormatRGBA16Float;
+              default: return pf;
+              }
+          }
+          static int nobc_tex(const tex_t *t) { return t->fmt >= 0 && nobc_gl() && nobc_kind(g_fmt[t->fmt].pf) != 0; }
+          ''' + Path(__file__).with_name("nobc_core.h").read_text() + "\n"
 
-      - name: Prepare Output & Split romfs.img
-        run: |
-          mkdir -p workspace/output
-          IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
-          if [[ "${{ github.event.inputs.split_romfs }}" == Yes* ]]; then
-            unzip -q "$IPA_FILE" -d workspace/extracted
-            ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
-            if [ -n "$ROMFS_FILE" ]; then
-              mv "$ROMFS_FILE" workspace/output/romfs.img
-              cd workspace/extracted
-              zip -qry ../output/Game-Small.ipa Payload
-              cd ../..
-              rm -f "$IPA_FILE"
+          WRAPPER = r'''static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch);
+          static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
+              int kind = nobc_kind(g_fmt[t->fmt].pf);
+              if (kind > 5 || !data || !w || !h) return;
+              int bpp = kind <= 3 ? 4 : kind == 4 ? 1 : 2;
+              uint8_t *tmp = (uint8_t *)calloc((size_t)w * h, (size_t)bpp);
+              if (!tmp) return;
+              nobc_decode_kind(kind, (const uint8_t *)data, pitch, w, h, tmp);
+              tex_write_raw(t, face, lv, x, y, z, w, h, tmp, (size_t)w * (size_t)bpp);
+              free(tmp);
+          }
+          static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              g_n_up++;
+              size_t rows = nobc_tex(t) ? (size_t)h : fmt_rows(t->fmt, h);
+          '''
+
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
+
+          src = rep(src, "// Make the Metal texture from the levels given so far:", HELPERS + "// Make the Metal texture from the levels given so far:", "helpers")
+          src = rep(src, "td.pixelFormat = m->pf; td.width = t->w;", "td.pixelFormat = nobc_gl() ? nobc_pf(m->pf) : m->pf; td.width = t->w;", "pixelFormat")
+          old_hdr = ("static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {\n"
+                     "    g_n_up++;\n"
+                     "    size_t rows = fmt_rows(t->fmt, h);\n")
+          src = rep(src, old_hdr, WRAPPER, "tex_write")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          NOBC_PATCH_PY_EOF
+
+          # 3. สร้างไฟล์ Environment รวมค่า RAM, ชิป No-BC และ Performance Preset
+          {
+            echo "DM_SHOW_FPS=1"
+            if [[ "$DEV" == A16* ]]; then
+              echo "DM_PROF_TEX_BC_CPU=1"
+              echo "DM_DISABLE_BC=1"
+            fi
+            if [[ "$PRESET" == *"Low RAM"* ]]; then
+              echo "DM_ALIAS_SIZE=0x100000000"
+              echo "DM_OPMODE=0"
+              echo "DM_RENDER_SCALE=0.65"
+              echo "DM_PRESENT_UPSCALE=off"
+              echo "DM_FPS_TARGET=30"
+              echo "DM_FPS_LIMIT=30"
+            elif [[ "$PRESET" == *"Balanced"* ]]; then
+              echo "DM_ALIAS_SIZE=0x200000000"
+              echo "DM_OPMODE=0"
+              echo "DM_RENDER_SCALE=0.85"
             else
-              mv "$IPA_FILE" workspace/output/
+              echo "DM_ALIAS_SIZE=0x200000000"
             fi
-          else
-            mv "$IPA_FILE" workspace/output/
+            echo "DM_FRAMEGEN=0"
+            if [[ "$PRESET" != *"Low RAM"* ]]; then
+              echo "DM_FPS_TARGET=30"
+              echo "DM_FPS_LIMIT=30"
+            fi
+          } > "$ENVF"
+
+          if [[ -n "${EXTRA_ENV:-}" ]]; then
+            echo "$EXTRA_ENV" | tr ';' '\n' \
+              | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
           fi
 
-      - name: Upload Files to Gofile.io
-        run: |
-          UPLOAD_URL="https://gofile.io"
-          for f in workspace/output/*; do
-            if [ -f "$f" ]; then
-              echo "Uploading: $f"
-              RES=$(curl -s -F "file=@$f" "$UPLOAD_URL")
-              LINK=$(echo "$RES" | jq -r '.data.downloadPage')
-              echo "FILE: $(basename "$f")"
-              echo "LINK: $LINK"
+          echo "--- env baked into the app ---"
+          cat "$ENVF"
+
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
+          if [[ -z "$BUILD_SCRIPT" ]]; then
+            echo "::error::build_ipa_from_nsp.py was not found."
+            exit 1
+          fi
+
+          ROMFS_ARGS=()
+          if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
+            ROMFS_ARGS=(--romfs separate)
+          fi
+
+          MOD_ARGS=()
+          if [[ -n "$(ls -A "$MOD_DIR" 2>/dev/null)" ]] && python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--mod"; then
+            MOD_ARGS=(--mod "$MOD_DIR")
+          fi
+
+          run_packer() {
+            local out="$1" rc
+            set +e
+            python "$BUILD_SCRIPT" \
+              "$GAME_DIR" \
+              -k "$KEYS" \
+              -o "$out" \
+              ${ROMFS_ARGS[@]+"${ROMFS_ARGS[@]}"} \
+              ${MOD_ARGS[@]+"${MOD_ARGS[@]}"} \
+              --env-file "$ENVF" 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
+            rc=${PIPESTATUS[0]}
+            if [[ "$rc" -ne 0 ]] && grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/packer_try.log"; then
+              echo "Retrying with --allow-other-metal..."
+              python "$BUILD_SCRIPT" \
+                "$GAME_DIR" \
+                -k "$KEYS" \
+                -o "$out" \
+                ${ROMFS_ARGS[@]+"${ROMFS_ARGS[@]}"} \
+                ${MOD_ARGS[@]+"${MOD_ARGS[@]}"} \
+                --env-file "$ENVF" \
+                --allow-other-metal 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
+              rc=${PIPESTATUS[0]}
             fi
-          done
+            set -e
+            return "$rc"
+          }
+
+          echo "=== Run 1: Plain Build ==="
+          run_packer "$OUTPUT"
+          cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
+          echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+
+          # 4. ตรวจสอบและสร้างรอบที่ 2 หากมี GL Shaders ที่แคปมา
+          CAP_TMP="$RUNNER_TEMP/gl_cap_in"
+          rm -rf "$CAP_TMP" && mkdir -p "$CAP_TMP"
+          CAP_COUNT=0
+          if [[ "${USE_CAP:-true}" == "true" ]]; then
+            if [[ -f "$WORKSPACE/own_repo/gl_capture.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/gl_capture.zip" -d "$CAP_TMP" || true
+            fi
+            if [[ -d "$WORKSPACE/own_repo/gl_capture_input" ]]; then
+              cp -R "$WORKSPACE/own_repo/gl_capture_input/." "$CAP_TMP/" 2>/dev/null || true
+            fi
+            CAP_COUNT="$(find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' | wc -l | tr -d ' ')"
+          fi
+
+          if [[ "$CAP_COUNT" -gt 0 ]]; then
+            BUILD_SUBDIR="$(find "$GAME_DIR" -maxdepth 1 -type d -name '*_build' | head -n 1)"
+            PROFILE_DIR="$(find "$BUILD_SUBDIR/profile" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
+            [[ -n "$PROFILE_DIR" ]] || PROFILE_DIR="$(ls -d dm/games/01003F800CF5C000 2>/dev/null || true)"
+            echo "captured=$CAP_COUNT build=$BUILD_SUBDIR version=$VER_DIR profile=$PROFILE_DIR"
+            VER_DIR="$(find "$BUILD_SUBDIR/extract" -maxdepth 1 -type d -name 'v*' 2>/dev/null | head -n 1)"
+            if [[ -n "$VER_DIR" ]] && [[ -n "$PROFILE_DIR" ]]; then
+              PATCH_OK=1
+              if [[ "${PATCH_GL:-true}" == "true" ]] && [[ "$DEV" == A16* ]]; then
+                if python "$GLPATCH/apply_gl_nobc.py" dm/gfx/gl/hle_gl.m 2>&1 | tee "$D/gl_nobc_patch.txt"; then
+                  echo "GL BC patch: applied" >> "$D/gl_capture_result.txt"
+                else
+                  PATCH_OK=0
+                  echo "GL BC patch: NOT applied; skipping run 2" >> "$D/gl_capture_result.txt"
+                fi
+              fi
+
+              if [[ "$PATCH_OK" -eq 1 ]]; then
+                mkdir -p "$VER_DIR/gl_capture"
+                find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' \
+                  -exec cp {} "$VER_DIR/gl_capture/" \;
+                {
+                  echo "# GLSL sources captured on iPhone"
+                  (cd "$VER_DIR/gl_capture" && ls | grep -E '^[0-9a-f]{16}\.(vert|frag)$' | LC_ALL=C sort)
+                } > "$PROFILE_DIR/gl_capture.tsv"
+                COUNT="$(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true)"
+
+                echo "=== Run 2: Build with $COUNT Captured GL Shaders ==="
+                if run_packer "$RUNNER_TEMP/NxNative-gl.ipa"; then
+                  cp "$RUNNER_TEMP/NxNative-gl.ipa" "$OUTPUT"
+                  echo "run 2 (captured GL shaders, $COUNT sources): ok" >> "$D/gl_capture_result.txt"
+                else
+                  rm -f "$PROFILE_DIR/gl_capture.tsv"
+                  cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                  echo "run 2 failed - kept plain build" >> "$D/gl_capture_result.txt"
+                fi
+              fi
+            fi
+          fi
+          cat "$D/gl_capture_result.txt"
+          if [[ "${USE_CAP:-true}" == "true" ]] && ! grep -q "^run 2 (captured.*: ok" "$D/gl_capture_result.txt"; then
+            echo "::error::ไม่ได้ใส่ shader (ดู gl_capture_result.txt)"
+            exit 1
+          fi
+
+      - name: Upload IPA (private artifact)
+        if: ${{ success() && !inputs.diagnostics_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-IPA
+          path: ${{ runner.temp }}/NxNative.ipa
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-Diagnostics
+          path: ${{ runner.temp }}/diag
+          retention-days: 3
+
+      - name: Delete game files and keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/w" "$RUNNER_TEMP/GameFiles" "$RUNNER_TEMP/ModFiles"
