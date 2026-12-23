@@ -1,263 +1,1270 @@
-name: NxNative - Restore Standard ABXY Buttons & Clear Color
+name: NxNative สร้าง IPA (ทุกเกม เมนูไทย)
 
 on:
   workflow_dispatch:
     inputs:
-      ipa_url:
-        description: "ลิงก์ไฟล์ .ipa ที่บิลด์เสร็จแล้ว (50MB)"
-        required: true
-        type: string
-      button_color:
-        description: "สีของปุ่ม ABXY ที่สร้างใหม่"
+      device:
+        description: "เลือกรุ่นอุปกรณ์และวิธีจัดการเท็กซ์เจอร์ (iPhone 15 ลงไป เช่น iPhone 14 Pro Max ให้เลือก BC fallback)"
         required: true
         type: choice
-        default: "สีขาวใส (โปร่งแสง ไม่มีสีส้ม)"
+        default: "iPhone 15 หรือรุ่นเก่ากว่า (BC fallback)"
         options:
-          - "สีขาวใส (โปร่งแสง ไม่มีสีส้ม)"
-          - "สีขาวใสจางมาก (ใสกลืนไปกับจอ)"
+          - "iPhone 15 หรือรุ่นเก่ากว่า (BC fallback)"
+          - "iPhone 15 Pro/Pro Max หรือใหม่กว่า (มาตรฐาน)"
+      profile_id:
+        description: "Title ID ของเกม (hex 16 ตัว เช่น 01003F800CF5C000) เว้นว่าง = ตรวจจับเองจากไฟล์เกม ใส่เฉพาะเมื่อตรวจจับไม่ได้หรืออยากบังคับค่า"
+        required: false
+        type: string
+        default: ""
+      game_url:
+        description: "ลิงก์ Google Drive ของเกม (ไม่บังคับ) เว้นว่าง = ใช้ secret Game_URL ลิงก์ที่พิมพ์ที่นี่จะเห็นในหน้ารัน ควรใช้ repo แบบ private"
+        required: false
+        type: string
+        default: ""
+      update_url:
+        description: "ลิงก์ Google Drive ของอัปเดตเกม (ไม่บังคับ) เว้นว่าง = ใช้ secret Update_URL"
+        required: false
+        type: string
+        default: ""
+      dlc_url:
+        description: "ลิงก์ Google Drive ของ DLC (ไม่บังคับ) เว้นว่าง = ใช้ secret DLC_URL"
+        required: false
+        type: string
+        default: ""
+      low_memory_mode:
+        description: "true = ล็อกโหมดพกพา ไม่อัปสเกล และ 30 fps ไว้ในแอป / false = ไม่ล็อก ปรับความละเอียดและเฟรมเรตในแอปได้"
+        required: true
+        type: choice
+        default: "false"
+        options:
+          - "true"
+          - "false"
+      patch_gl_bc:
+        description: "แพตช์โค้ดเท็กซ์เจอร์ GL ให้ GPU ที่ไม่มี BC (A15, A16 และรุ่นเก่ากว่า) ถอดรหัส BC ทุกรูปแบบ (BC1-BC7, BC4/BC5 แบบ signed, BC6H) ด้วย CPU โดยใช้ตัวถอดรหัสของรีโปเอง"
+        required: true
+        type: boolean
+        default: true
+      bc_decode_all:
+        description: "ฝังค่า DM_NO_BC_ASTC=0 และ DM_GL_BC_CPU=1 ในแอป = ถอดรหัสเท็กซ์เจอร์ BC ทุกรูปแบบเป็นภาพดิบทั้งทางเกมหลัก (NVN) และ GL ภาพครบกว่า ASTC แต่ใช้หน่วยความจำมากขึ้น ถ้าเกมเด้งให้ปิด"
+        required: true
+        type: boolean
+        default: true
+      publish_romfs:
+        description: "เผยแพร่ RomFS.img ใน release ด้วย (แบ่งเป็นส่วนละ 1.9 GB เพราะ GitHub จำกัดไฟล์ละ 2 GB)"
+        required: true
+        type: boolean
+        default: false
+      upload_gofile:
+        description: "เมื่อ build เสร็จ ส่ง IPA ขึ้น Gofile แล้วแสดงลิงก์ดาวน์โหลดในหน้าสรุปการรัน (ทำงานเฉพาะ repo แบบ private ลิงก์ Gofile ใครมีก็เปิดได้ อย่าแชร์ต่อ)"
+        required: true
+        type: boolean
+        default: true
+      gofile_romfs:
+        description: "ส่ง RomFS.img (ไฟล์เกม ใหญ่มาก) ขึ้น Gofile เป็นไฟล์เดียวด้วย ไม่ต้องแบ่งส่วน ใช้ได้เมื่อเปิดตัวเลือกด้านบน"
+        required: true
+        type: boolean
+        default: false
+      packer_args:
+        description: "อาร์กิวเมนต์เพิ่มเติมสำหรับ build_ipa_from_nsp.py (ไม่บังคับ) ดูตัวเลือกได้ใน build_help.txt ของ release"
+        required: false
+        type: string
+        default: ""
+      skip_glslc_capture:
+        description: "แพตช์ packer ให้ทำต่อเมื่อการเก็บ shader ตอนรันได้ 0 ตัว (Mac เสมือนของ GitHub ไม่มี Metal 4) เกมจะไม่มี shader ที่เก็บไว้และอาจไม่แสดงภาพ"
+        required: true
+        type: boolean
+        default: true
+      thai_menu:
+        description: "ทำเมนูในแอปเป็นภาษาไทย: แปลชื่อตัวเลือก คำอธิบาย และค่าให้เลือก ข้อความที่ยังไม่มีคำแปลจะคงเป็นอังกฤษ"
+        required: true
+        type: boolean
+        default: true
+      extra_env:
+        description: "ตัวแปร DM_ เพิ่มเติมที่ฝังในแอป (ไม่บังคับ) คั่นด้วย ; เช่น DM_PSO_PREBUILD=0;DM_FPS_TARGET=30"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
-  patch-ipa:
-    runs-on: macos-latest
-    timeout-minutes: 30
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
 
     steps:
-      - name: Hide link in logs
+      - name: Check the title ID (empty = detected from the game files later)
+        env:
+          PROFILE_ID: ${{ inputs.profile_id }}
         shell: bash
         run: |
-          echo "::add-mask::${{ inputs.ipa_url }}"
+          set -euo pipefail
+          if [[ -z "$PROFILE_ID" ]]; then
+            echo "No title ID typed: it will be detected from the game files."
+          elif [[ ! "$PROFILE_ID" =~ ^[0-9A-Fa-f]{16}$ ]]; then
+            echo "::error::profile_id must be empty or the game's 16 hex character title ID."
+            exit 1
+          else
+            echo "title ID typed: $PROFILE_ID"
+          fi
+
+      - name: Checkout BC fallback version
+        if: inputs.device == 'iPhone 15 หรือรุ่นเก่ากว่า (BC fallback)'
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+
+      - name: Checkout standard nxnative version
+        if: inputs.device == 'iPhone 15 Pro/Pro Max หรือใหม่กว่า (มาตรฐาน)'
+        uses: actions/checkout@v4
+        with:
+          repository: LNPANDY/NX2Apple
+
+      - name: Checkout this repository (for the captured shader files, if any)
+        uses: actions/checkout@v4
+        with:
+          path: own_repo
+
+      - name: Save the captured shader zip (optional)
+        env:
+          PROFILE_ID: ${{ inputs.profile_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la own_repo
+          echo "--- files in the repository ---"
+          git -C own_repo ls-files
+          # Also accepts a name with a stray space or prefix, such as " gl_capture.zip".
+          SRC="$(find own_repo -maxdepth 1 -type f -name "*${PROFILE_ID}*gl_capture.zip" | head -n 1)"
+          if [[ -z "$SRC" ]]; then
+            SRC="$(find own_repo -maxdepth 1 -type f -name '*gl_capture.zip' | head -n 1)"
+            if [[ -n "$SRC" ]]; then
+              echo "::warning::Using a generic gl_capture.zip. Name it ${PROFILE_ID}_gl_capture.zip to tie it to this game."
+            fi
+          fi
+          if [[ -z "$SRC" || ! -s "$SRC" ]]; then
+            echo "::warning::No gl_capture.zip in the repository. The build goes on without captured shaders."
+            exit 0
+          fi
+          echo "using: '$SRC'"
+          cp "$SRC" "$RUNNER_TEMP/gl_capture.zip"
+          COUNT="$(unzip -Z1 "$RUNNER_TEMP/gl_capture.zip" | grep -vE '/$' | wc -l | tr -d ' ')"
+          echo "files in the zip: $COUNT"
+
+      - name: Select the newest Xcode 27 available
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          BEST="$(ls -d /Applications/Xcode*27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$BEST" ]]; then
+            echo "Selecting $BEST"
+            sudo xcode-select -s "$BEST/Contents/Developer"
+            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            echo "No Xcode 27 found beside the default; keeping the default."
+          fi
+          xcodebuild -version
+
+      # NEW: the packer needs at least 31 GB free. Delete what the build does not use.
+      - name: Free disk space
+        shell: bash
+        run: |
+          set +e
+          echo "=== disk before ==="
+          df -h / "$RUNNER_TEMP"
+          CUR="$(xcode-select -p | sed 's|/Contents/Developer||')"
+          CUR_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$CUR")"
+          echo "keeping Xcode: $CUR (real path: $CUR_REAL)"
+          # Other Xcode versions. Compare real paths, because some names are links to the same app.
+          for x in /Applications/Xcode*.app; do
+            [[ -e "$x" ]] || continue
+            XR="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$x")"
+            if [[ "$XR" != "$CUR_REAL" ]]; then
+              echo "removing $x -> $XR"
+              [[ -L "$x" ]] && sudo rm -f "$x"
+              sudo rm -rf "$XR"
+            fi
+          done
+          # Simulators and their runtimes (not needed to build an IPA)
+          xcrun simctl delete all 2>/dev/null
+          sudo rm -rf /Library/Developer/CoreSimulator
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator"
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData"
+          sudo rm -rf "$HOME/Library/Developer/Xcode/iOS DeviceSupport"
+          # Android, caches and other pre-installed toolchains
+          sudo rm -rf "$HOME/Library/Android" /Users/runner/Library/Android
+          sudo rm -rf "$HOME/Library/Caches"
+          sudo rm -rf /Users/runner/hostedtoolcache
+          sudo rm -rf /Users/runner/.dotnet/sdk-manifests 2>/dev/null
+          echo "=== disk after ==="
+          df -h / "$RUNNER_TEMP"
+          exit 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Install tools
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install gdown pillow
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
 
-      - name: Download existing IPA
-        env:
-          IPA_URL: ${{ inputs.ipa_url }}
+      - name: Install dependencies
         shell: bash
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/patch_work"
+          brew install xcodegen zstd spirv-cross glslang unar
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun metal --version || true
+          python -m pip install --upgrade pip
+          python -m pip install \
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+
+      - name: Record build script options and tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
+          echo "build script: $BUILD_SCRIPT" | tee "$D/build_script.txt"
+          if [[ -n "$BUILD_SCRIPT" ]]; then
+            python "$BUILD_SCRIPT" --help > "$D/build_help.txt" 2>&1 || true
+            echo "--- packer options that mention capture / shaders / skip ---"
+            grep -nEi 'capture|glslc|shader|skip|provisional' "$D/build_help.txt" | tee "$D/build_help_shader_lines.txt" || true
+          fi
+          git log -1 --format='%H %cd' > "$D/source_commit.txt" 2>&1 || true
+          { xcodebuild -version; xcrun metal --version; } > "$D/tools.txt" 2>&1 || true
+          cat "$D/tools.txt"
+          ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
+          cat "$D/own_repo_listing.txt"
+
+      - name: Show the packer code that stops on the shader capture
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          OUTF="$D/capture_code.txt"
+          : > "$OUTF"
+          for PAT in "will not get further" "captured only" "booting the game in the Mac host" "run-time shaders"; do
+            grep -rn --include='*.py' -F "$PAT" scripts dm 2>/dev/null | head -n 5 >> "$OUTF"
+          done
+          echo "=== places in the code ===" | tee -a "$OUTF" >/dev/null
+          cat "$OUTF"
+          # print 45 lines around each place of the first two messages
+          for PAT in "will not get further" "captured only"; do
+            grep -rln --include='*.py' -F "$PAT" scripts dm 2>/dev/null | head -n 2 | while read -r F; do
+              L="$(grep -n -F "$PAT" "$F" | head -n 1 | cut -d: -f1)"
+              S=$(( L > 45 ? L - 45 : 1 ))
+              echo "----- $F lines $S-$(( L + 20 )) -----" | tee -a "$D/capture_code.txt"
+              sed -n "${S},$(( L + 20 ))p" "$F" | tee -a "$D/capture_code.txt"
+            done
+          done
+          exit 0
+
+      - name: List the texts the app draws itself (for the Thai translation)
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          grep -rhoE --include='*.swift' --exclude-dir=own_repo --exclude-dir=.git \
+            '(Text|Button|Label|Section|Toggle|Picker|TextField|Link|navigationTitle)\("[^"]+"' . 2>/dev/null \
+            | sort -u > "$D/ui_literals.txt"
+          echo "UI texts found in the source: $(wc -l < "$D/ui_literals.txt" | tr -d ' ')"
+          head -n 200 "$D/ui_literals.txt"
+          exit 0
+
+      - name: Save the launcher screen code (for the theme work)
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          OUTD="$D/ui_source"
+          mkdir -p "$OUTD"
+          grep -rlE --include='*.swift' --exclude-dir=own_repo --exclude-dir=.git \
+            'struct (LauncherView|SettingLine|RowLabel|InfoButton)' . 2>/dev/null | sort -u > "$D/ui_files.txt"
+          echo "launcher screen files:"
+          cat "$D/ui_files.txt"
+          while read -r F; do
+            [[ -n "$F" ]] && cp "$F" "$OUTD/$(echo "$F" | sed 's|^\./||; s|/|__|g')"
+          done < "$D/ui_files.txt"
+          find . -name '*.swift' -not -path './own_repo/*' -not -path './.git/*' | sort > "$D/swift_files.txt"
+          echo "swift files in the source: $(wc -l < "$D/swift_files.txt" | tr -d ' ')"
+          ls -la "$OUTD"
+          exit 0
+
+      - name: Show how the game files get onto the phone
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          OUTF="$D/push_romfs.txt"
+          : > "$OUTF"
+          F="$(find . -name push_romfs.sh -not -path './own_repo/*' | head -n 1)"
+          if [[ -n "$F" ]]; then
+            echo "----- $F -----" | tee -a "$OUTF"
+            cat "$F" | tee -a "$OUTF"
+          else
+            echo "push_romfs.sh was not found" | tee -a "$OUTF"
+          fi
+          echo "----- places in the source that mention RomFS.img -----" | tee -a "$OUTF"
+          grep -rnE --include='*.swift' --include='*.m' --include='*.mm' --include='*.py' --exclude-dir=own_repo --exclude-dir=.git \
+            'RomFS\.img|romfs\.img' . 2>/dev/null | head -n 40 | tee -a "$OUTF"
+          exit 0
+
+      - name: Download game files and keys
+        env:
+          GAME_URL: ${{ inputs.game_url != '' && inputs.game_url || secrets.Game_URL }}
+          UPDATE_URL: ${{ inputs.update_url != '' && inputs.update_url || secrets.Update_URL }}
+          DLC_URL: ${{ inputs.dlc_url != '' && inputs.dlc_url || secrets.DLC_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
           mkdir -p "$WORK"
 
-          cat << 'EOF' > "$WORK/dl.py"
-          import re, sys, subprocess
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
           from urllib.parse import urlparse, parse_qs
 
           url = sys.argv[1].strip()
-          out = sys.argv[2]
           parsed = urlparse(url)
           query = parse_qs(parsed.query)
-          fid = None
+          file_id = None
 
           if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
-              m = re.search(r"/file/d/([^/]+)", parsed.path)
-              if m:
-                  fid = m.group(1)
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
               elif query.get("id"):
-                  fid = query["id"][0]
+                  file_id = query["id"][0]
 
-          if not fid and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
-              fid = url
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
 
-          if fid:
-              subprocess.run(["gdown", fid, "-O", out], check=True)
-          else:
-              subprocess.run(["curl", "-fL", "--retry", "3", "--retry-delay", "2", "-A", "Mozilla/5.0", url, "-o", out], check=True)
-          EOF
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
 
-          python "$WORK/dl.py" "$IPA_URL" "$WORK/input.ipa"
-          ls -lh "$WORK/input.ipa"
+          print(file_id)
+          PY
+          )"
 
-      - name: Replace custom Naruto icons with clean ABXY & strip orange
-        env:
-          BTN_COLOR: ${{ inputs.button_color }}
+            echo "Downloading $(basename "$output")..."
+            gdown "$file_id" -O "$output"
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+          }
+
+          download_file "$GAME_URL" "$WORK/game.download"
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract archives and prepare Game Packages (move, not copy)
         shell: bash
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/patch_work"
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
 
-          cat << 'EOF' > "$WORK/restore_abxy.py"
-          import os, plistlib, shutil, struct, tempfile, zipfile
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil
+          import subprocess
+          import sys
           from pathlib import Path
-          from PIL import Image, ImageDraw, ImageFont
 
-          work = Path(os.environ["RUNNER_TEMP"]) / "patch_work"
-          ipa_in = work / "input.ipa"
-          ipa_out = work / "NxNative-Standard-ABXY.ipa"
-          style = os.environ.get("BTN_COLOR", "")
-          target_alpha = 0.16 if "จางมาก" in style else 0.32
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          archive_signatures = (
+              b"Rar!\x1a\x07\x00",
+              b"Rar!\x1a\x07\x01\x00",
+              b"PK\x03\x04",
+              b"PK\x05\x06",
+              b"PK\x07\x08",
+              b"7z\xbc\xaf\x27\x1c",
+          )
 
-          def make_button_png(size, label, alpha_ratio):
-              w, h = size
-              im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-              draw = ImageDraw.Draw(im)
-              stroke_alpha = int(255 * min(1.0, alpha_ratio * 2.2))
-              fill_alpha = int(255 * (alpha_ratio * 0.35))
-              pad = max(2, int(min(w, h) * 0.06))
-              stroke_w = max(2, int(min(w, h) * 0.04))
+          def detect_package_type(path):
+              with path.open("rb") as f:
+                  header = f.read(0x110)
+              if header[:4] == b"PFS0":
+                  return ".nsp"
+              if header[:4] == b"HEAD" or header[0x100:0x104] == b"HEAD":
+                  return ".xci"
+              return None
 
-              draw.ellipse(
-                  [pad, pad, w - pad - 1, h - pad - 1],
-                  fill=(255, 255, 255, fill_alpha),
-                  outline=(255, 255, 255, stroke_alpha),
-                  width=stroke_w
-              )
+          def add_package(source, label):
+              target = game_dir / source.name
+              if target.exists():
+                  return
+              shutil.move(str(source), str(target))
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
-              if label:
-                  font_size = int(min(w, h) * 0.45)
-                  font = None
-                  for fpath in (
-                      "/System/Library/Fonts/Helvetica.ttc",
-                      "/System/Library/Fonts/SFNS.ttf",
-                      "/Library/Fonts/Arial.ttf",
-                  ):
-                      if os.path.exists(fpath):
-                          try:
-                              font = ImageFont.truetype(fpath, font_size)
-                              break
-                          except Exception:
-                              pass
-                  if font is None:
-                      font = ImageFont.load_default()
+          def process_download(label):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  return
+              with source.open("rb") as f:
+                  signature = f.read(0x110)
+              is_archive = any(signature.startswith(magic) for magic in archive_signatures)
 
-                  bbox = draw.textbbox((0, 0), label, font=font)
-                  tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                  tx = (w - tw) / 2 - bbox[0]
-                  ty = (h - th) / 2 - bbox[1]
-                  draw.text((tx, ty), label, fill=(255, 255, 255, stroke_alpha), font=font)
-              return im
+              if is_archive:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+                  source.unlink()
+                  for p in sorted(extract_dir.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in package_extensions:
+                          add_package(p, label)
+              else:
+                  ext = detect_package_type(source) or ".nsp"
+                  target = game_dir / f"{label}{ext}"
+                  shutil.move(str(source), str(target))
+                  print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
-          with tempfile.TemporaryDirectory() as tmpdir:
-              tmp = Path(tmpdir)
-              with zipfile.ZipFile(ipa_in, "r") as zf:
-                  zf.extractall(tmp)
+          process_download("game")
+          process_download("update")
+          process_download("dlc")
+          PY
 
-              app_dirs = sorted(tmp.glob("Payload/*.app"))
-              if not app_dirs:
-                  raise SystemExit("Invalid IPA: Payload/*.app not found")
-              app_dir = app_dirs[0]
+          df -h "$RUNNER_TEMP" || true
+          ls -la "$GAME_DIR"
 
-              # Inspect and replace PNG button assets
-              replaced_count = 0
-              button_map = {
-                  "btn_a": "A", "button_a": "A", "_a.": "A", "_a@": "A",
-                  "btn_b": "B", "button_b": "B", "_b.": "B", "_b@": "B",
-                  "btn_x": "X", "button_x": "X", "_x.": "X", "_x@": "X",
-                  "btn_y": "Y", "button_y": "Y", "_y.": "Y", "_y@": "Y",
+      - name: Find the title ID from the game files
+        env:
+          INPUT_ID: ${{ inputs.profile_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/GameFiles" "${INPUT_ID:-}" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+
+          game_dir = Path(sys.argv[1])
+          typed = sys.argv[2].strip().upper()
+          HEX16 = re.compile(r"^[0-9A-F]{16}$")
+
+          def finish(tid, how):
+              print(f"title ID: {tid} ({how})")
+              with open(os.environ["GITHUB_ENV"], "a") as f:
+                  f.write(f"TITLE_ID={tid}\n")
+              sys.exit(0)
+
+          def family(tid):
+              # The game a title ID belongs to: a base game ends in 000, its update in 800,
+              # and its DLC sets bit 12 (the base ID plus 0x1000 and a number).
+              n = int(tid, 16)
+              if n & 0x1000:
+                  return f"{n & ~0x1FFF:016X}"
+              return f"{n & ~0xFFF:016X}"
+
+          files = []
+          for p in sorted(game_dir.iterdir(), key=lambda x: x.stat().st_size, reverse=True):
+              if not p.is_file() or p.suffix.lower() not in (".nsp", ".xci", ".nsz", ".xcz"):
+                  continue
+              with p.open("rb") as f:
+                  head = f.read(4 * 1024 * 1024)
+              # The package header lists its files; a ticket is named by its rights ID, whose first 16 hex digits are the title ID.
+              ids = [m.group(1)[:16].decode().upper() for m in re.finditer(rb"([0-9A-Fa-f]{32})\.tik", head)]
+              ids += [m.group(1).upper() for m in re.finditer(r"\[([0-9A-Fa-f]{16})\]", p.name)]
+              ids = sorted({i for i in ids if HEX16.match(i) and i.startswith("01")})
+              fams = sorted({family(i) for i in ids})
+              print(f"{p.name}: {p.stat().st_size:,} bytes, IDs: {ids or 'none'}, game: {fams or 'unknown'}")
+              files.append((p.name, fams))
+
+          by_game = {}
+          for name, fams in files:
+              for g in fams:
+                  by_game.setdefault(g, []).append(name)
+
+          if typed:
+              if not HEX16.match(typed):
+                  print("::error::profile_id must be empty or 16 hex digits."); sys.exit(1)
+              if by_game and typed not in by_game:
+                  print(f"::warning::None of the files belongs to {typed}; the files are for {sorted(by_game)}.")
+              elif len(by_game) > 1:
+                  print(f"::warning::The folder holds files of {len(by_game)} games {sorted(by_game)}; only {typed} is packed (--title-id).")
+              finish(typed, "typed")
+
+          if not by_game:
+              print("::error::The title ID could not be read from the game files. Type it in profile_id (it is in the .nsp file name, 16 hex digits).")
+              sys.exit(1)
+          if len(by_game) > 1:
+              print("::error::The downloaded files belong to more than one game. Check the Game_URL / Update_URL / DLC_URL secrets (or the links typed in this run), or type the game you want in profile_id:")
+              for g, names in sorted(by_game.items()):
+                  print(f"::error::  {g}: {', '.join(names)}")
+              sys.exit(1)
+          finish(next(iter(by_game)), "detected from the game files")
+          PY
+
+      - name: Build unsigned IPA (separate RomFS, GL shaders, BC patch for GL)
+        timeout-minutes: 120
+        env:
+          DM_GAME: ${{ env.TITLE_ID }}
+          DM_COPY_ROMFS: "NO"
+          LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+          EXTRA_ENV: ${{ inputs.extra_env }}
+          PACKER_ARGS: ${{ inputs.packer_args }}
+          SKIP_GLSLC: ${{ inputs.skip_glslc_capture }}
+          THAI_MENU: ${{ inputs.thai_menu }}
+          PATCH_GL: ${{ inputs.patch_gl_bc }}
+          BC_ALL: ${{ inputs.bc_decode_all }}
+          WORKSPACE: ${{ github.workspace }}
+          J: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+          KEYS="$RUNNER_TEMP/nxnative/prod.keys"
+          ENVF="$RUNNER_TEMP/bc.env"
+          D="$RUNNER_TEMP/diag"
+          GLPATCH="$RUNNER_TEMP/glpatch"
+          mkdir -p "$D" "$GLPATCH"
+
+          echo "=== free disk right before the packer ==="
+          df -h "$RUNNER_TEMP" | tee "$D/disk_before_packer.txt"
+
+          # The GL texture patch (kept in this workflow; applied before the packer runs)
+          cat > "$GLPATCH/apply_gl_nobc.py" <<'NOBC_PATCH_PY_EOF'
+          # GPUs without BC textures (A15 / A16 and older): every BC format the GL layer is given is decoded on the CPU and the texture is made uncompressed.
+          # Uses the repository's own decoder (dm/gfx/tex/nvn_bcdec.c: BC1-BC5 and signed BC4/BC5, BC6H signed/unsigned, BC7), so no format is left empty.
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/gl/hle_gl.m")
+          src = path.read_text(encoding="utf-8")
+          if "nobc_gl(void)" in src:
+              print("already patched"); sys.exit(0)
+          if not (path.parent.parent / "tex" / "nvn_bcdec.h").is_file():
+              print("this source has no dm/gfx/tex/nvn_bcdec.h: NOT patched"); sys.exit(3)
+
+          INCLUDE_ANCHOR = '#include "gl_aliases.h"\n'
+          INCLUDE = INCLUDE_ANCHOR + '#include "../tex/nvn_bcdec.h"   // no BC: every BC format decoded on the CPU\n'
+
+          HELPERS = r'''// ---- GPUs without BC textures (A15 / A16 and older): every BC format is decoded on the CPU and the texture is made uncompressed ----
+          static int nobc_gl(void) {
+              static int v = -1;
+              if (v < 0) {
+                  const char *e = getenv("DM_GL_BC_CPU");
+                  v = (e && *e) ? (strcmp(e, "0") != 0) : ![g_dev supportsBCTextureCompression];
               }
+              return v;
+          }
+          // the NVN format code (what nvn_bcdec.h takes) of a Metal BC pixel format; 0 when it is not a BC format
+          static uint32_t nobc_code(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: return 0x42;      case MTLPixelFormatBC1_RGBA_sRGB: return 0x46;
+              case MTLPixelFormatBC2_RGBA: return 0x43;      case MTLPixelFormatBC2_RGBA_sRGB: return 0x47;
+              case MTLPixelFormatBC3_RGBA: return 0x44;      case MTLPixelFormatBC3_RGBA_sRGB: return 0x48;
+              case MTLPixelFormatBC4_RUnorm: return 0x49;    case MTLPixelFormatBC4_RSnorm: return 0x4a;
+              case MTLPixelFormatBC5_RGUnorm: return 0x4b;   case MTLPixelFormatBC5_RGSnorm: return 0x4c;
+              case MTLPixelFormatBC7_RGBAUnorm: return 0x4d; case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 0x4e;
+              case MTLPixelFormatBC6H_RGBFloat: return 0x4f; case MTLPixelFormatBC6H_RGBUfloat: return 0x50;
+              default: return 0;
+              }
+          }
+          static MTLPixelFormat nobc_pf(MTLPixelFormat pf) {
+              uint32_t upf; int bpp; uint32_t c = nobc_code(pf);
+              return c && nvn_bc_unpacked(c, &upf, &bpp) ? (MTLPixelFormat)upf : pf;
+          }
+          static int nobc_tex(const tex_t *t) { return t->fmt >= 0 && nobc_gl() && nobc_code(g_fmt[t->fmt].pf) != 0; }
+          '''
 
-              for png in sorted(app_dir.rglob("*.png")):
-                  name = png.name.lower()
-                  if any(skip in name for skip in ("appicon", "launch", "splash", "logo")):
-                      continue
-                  try:
-                      im = Image.open(png).convert("RGBA")
-                      w, h = im.size
-                      matched_label = None
-                      for key, lbl in button_map.items():
-                          if key in name:
-                              matched_label = lbl
-                              break
+          WRAPPER = r'''static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch);
+          // A texture made uncompressed because the GPU has no BC: the BC blocks given are decoded here first
+          static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
+              uint32_t code = nobc_code(g_fmt[t->fmt].pf), upf; int bpp;
+              if (!data || !w || !h || !nvn_bc_unpacked(code, &upf, &bpp)) return;
+              size_t dp = (size_t)w * (size_t)bpp;
+              uint8_t *tmp = (uint8_t *)calloc((size_t)h, dp);
+              if (!tmp) return;
+              nvn_bc_decode(code, (const uint8_t *)data, pitch, w, h, tmp, dp);
+              tex_write_raw(t, face, lv, x, y, z, w, h, tmp, dp);
+              free(tmp);
+          }
+          static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              g_n_up++;
+              size_t rows = nobc_tex(t) ? (size_t)h : fmt_rows(t->fmt, h);
+          '''
 
-                      # Check if it's a square-ish button/icon with orange pixels
-                      pixels = list(im.getdata())
-                      has_orange = any(px[3] > 15 and px[0] > 150 and px[2] < 100 for px in pixels)
-                      is_ui_asset = any(k in name for k in ("touch", "pad", "btn", "button", "stick", "dpad", "overlay", "joy", "icon"))
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
 
-                      if matched_label:
-                          new_im = make_button_png((w, h), matched_label, target_alpha)
-                          new_im.save(png)
-                          replaced_count += 1
-                          print(f"Replaced {png.name} -> clean '{matched_label}' button")
-                      elif has_orange or is_ui_asset:
-                          # Strip orange color to clean white monochrome
-                          r, g, b, a = im.split()
-                          white = Image.new("L", (w, h), 255)
-                          new_a = a.point(lambda p: int(p * (target_alpha / 0.38)) if p > 0 else 0)
-                          Image.merge("RGBA", (white, white, white, new_a)).save(png)
-                          replaced_count += 1
-                          print(f"Cleared orange tint in {png.name}")
-                  except Exception as e:
-                      print(f"Skip {png.name}: {e}")
+          src = rep(src, INCLUDE_ANCHOR, INCLUDE, "include")
+          src = rep(src, "// Make the Metal texture from the levels given so far:", HELPERS + "// Make the Metal texture from the levels given so far:", "helpers")
+          src = rep(src, "td.pixelFormat = m->pf; td.width = t->w;", "td.pixelFormat = nobc_gl() ? nobc_pf(m->pf) : m->pf; td.width = t->w;", "pixelFormat")
+          old_hdr = ("static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {\n"
+                     "    g_n_up++;\n"
+                     "    size_t rows = fmt_rows(t->fmt, h);\n")
+          src = rep(src, old_hdr, WRAPPER, "tex_write")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          NOBC_PATCH_PY_EOF
 
-              print(f"Total PNG assets updated: {replaced_count}")
-
-              # Patch executable binary for hardcoded orange colors & SF Symbols (flame/kunai/etc.)
-              plist_path = app_dir / "Info.plist"
-              exec_name = None
-              if plist_path.exists():
-                  with plist_path.open("rb") as f:
-                      exec_name = plistlib.load(f).get("CFBundleExecutable")
-
-              if exec_name and (app_dir / exec_name).exists():
-                  bin_path = app_dir / exec_name
-                  data = bytearray(bin_path.read_bytes())
-
-                  # Replace SF Symbol names if custom icons were drawn via SF Symbols
-                  sf_replacements = {
-                      b"flame.fill": b"b.circle  ",
-                      b"flame": b"b.cir",
-                      b"tornado": b"x.circl",
-                      b"hurricane": b"x.circle ",
-                      b"sparkles": b"y.circle",
-                      b"bolt.fill": b"a.circle ",
-                  }
-                  sf_hits = 0
-                  for old_s, new_s in sf_replacements.items():
-                      if len(old_s) == len(new_s):
-                          cnt = data.count(old_s)
-                          if cnt > 0:
-                              data = data.replace(old_s, new_s)
-                              sf_hits += cnt
-
-                  # Replace orange float/double RGB triplets with white
-                  one_f = struct.pack("<f", 1.0)
-                  one_d = struct.pack("<d", 1.0)
-                  color_hits = 0
-
-                  for i in range(0, len(data) - 12, 4):
-                      r, g, b = struct.unpack("<fff", data[i:i+12])
-                      if (0.85 <= r <= 1.0) and (0.35 <= g <= 0.75) and (0.0 <= b <= 0.25):
-                          window = data[max(0, i - 1024): min(len(data), i + 1024)]
-                          if any(s in window for s in (b"colorWithRed", b"UIColor", b"CGColor", b"strokeColor", b"fillColor", b"tintColor")):
-                              data[i:i+12] = one_f * 3
-                              color_hits += 1
-
-                  for i in range(0, len(data) - 24, 8):
-                      r, g, b = struct.unpack("<ddd", data[i:i+24])
-                      if (0.85 <= r <= 1.0) and (0.35 <= g <= 0.75) and (0.0 <= b <= 0.25):
-                          window = data[max(0, i - 2048): min(len(data), i + 2048)]
-                          if any(s in window for s in (b"colorWithRed", b"UIColor", b"CGColor", b"strokeColor", b"fillColor", b"tintColor")):
-                              data[i:i+24] = one_d * 3
-                              color_hits += 1
-
-                  if sf_hits > 0 or color_hits > 0:
-                      bin_path.write_bytes(data)
-                      print(f"Binary patched: {sf_hits} symbol strings, {color_hits} orange colors -> white")
-
-              with zipfile.ZipFile(ipa_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                  for item in sorted(tmp.rglob("*")):
-                      if item.is_file():
-                          zf.write(item, item.relative_to(tmp).as_posix())
-
-          print("Repacked IPA successfully.")
+          cat <<'EOF' > "$ENVF"
+          DM_PROF_TEX_BC_CPU=1
+          DM_SHOW_FPS=1
           EOF
 
-          python "$WORK/restore_abxy.py"
-          ls -lh "$WORK/NxNative-Standard-ABXY.ipa"
+          if [[ "${BC_ALL:-true}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_NO_BC_ASTC=0
+          DM_GL_BC_CPU=1
+          EOF
+          fi
 
-      - name: Upload Patched IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-IPA-Standard-ABXY
-          path: ${{ runner.temp }}/patch_work/NxNative-Standard-ABXY.ipa
-          compression-level: 0
-          retention-days: 7
+          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
+          DM_FPS_TARGET=30
+          EOF
+          fi
+
+          if [[ -n "${EXTRA_ENV:-}" ]]; then
+            echo "$EXTRA_ENV" | tr ';' '\n' \
+              | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
+          fi
+
+          echo "--- env baked into the app ---"
+          cat "$ENVF"
+
+          if [[ -f "$GAME_DIR/game.nsp" ]]; then
+            mv "$GAME_DIR/game.nsp" "$GAME_DIR/Game [$DM_GAME][v0].nsp"
+          fi
+          if [[ -f "$GAME_DIR/update.nsp" ]]; then
+            UPD_ID="${DM_GAME%000}800"
+            mv "$GAME_DIR/update.nsp" "$GAME_DIR/Update [$UPD_ID][v65536].nsp"
+          fi
+
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
+          if [[ -z "$BUILD_SCRIPT" ]]; then
+            echo "::error::build_ipa_from_nsp.py was not found in this repository."
+            exit 1
+          fi
+
+          # Let the packer go on when the run-time shader capture produces nothing.
+          # Only the one raise in capture_glslc() is changed; every other check stays.
+          if [[ "${SKIP_GLSLC:-false}" == "true" ]]; then
+            export NXN_SKIP_GLSLC_CAPTURE=1
+            python - "$BUILD_SCRIPT" <<'SKIP_PATCH_EOF' | tee "$D/skip_glslc_patch.txt"
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+          if "NXN_SKIP_GLSLC_CAPTURE" in text:
+              print("skip patch: already applied"); sys.exit(0)
+          anchor = "    if not got or (want and not got >= want):\n        PROG.end(ok=False)\n"
+          start = text.find("def capture_glslc(")
+          idx = text.find(anchor, start) if start >= 0 else -1
+          nxt = text.find("\ndef ", start + 1) if start >= 0 else -1
+          if idx < 0 or (nxt >= 0 and idx > nxt):
+              print("skip patch: the check inside capture_glslc was not found, NOT applied"); sys.exit(0)
+          add = (
+              "    if not got and os.environ.get('NXN_SKIP_GLSLC_CAPTURE') == '1':\n"
+              "        say('[RED] NXN: the run-time shader capture produced nothing; going on without it (skip requested)')\n"
+              "        rmtree(cap); rmtree(rd); (d / 'glslc_capture').mkdir(parents=True, exist_ok=True)\n"
+              "        PROG.end('skipped: no shaders captured'); return\n"
+          )
+          path.write_text(text[:idx] + add + text[idx:], encoding="utf-8")
+          print("skip patch: applied to", path)
+          SKIP_PATCH_EOF
+          fi
+
+          # Texts the app builds itself (not translatable through a strings file): replaced in the launcher's Swift source.
+          if [[ "${THAI_MENU:-false}" == "true" ]]; then
+            python - <<'SWIFT_TH_EOF' | tee "$D/thai_source_patch.txt"
+          import re
+          from pathlib import Path
+
+          MAP = {
+              "Update prewarm list": "อัปเดตรายการเตรียมล่วงหน้า",
+              "Download the latest community prewarm list from GitHub.": "ดาวน์โหลดรายการเตรียมล่วงหน้าล่าสุดจากชุมชนบน GitHub",
+              "Contribute prewarm lists automatically": "ส่งรายการเตรียมล่วงหน้าให้ชุมชนอัตโนมัติ",
+              "Downloads the latest GitHub prewarm list and sends only added pso_user.tsv rows, the game title ID, and version to the nxnative inbox.":
+                  "ดาวน์โหลดรายการเตรียมล่วงหน้าล่าสุดจาก GitHub และส่งเฉพาะแถว pso_user.tsv ที่เพิ่มใหม่ รหัสเกม และเวอร์ชัน ไปยังกล่องรับของ nxnative",
+          }
+
+          def swift_files():
+              for p in Path(".").rglob("*.swift"):
+                  if "own_repo" in p.parts or ".git" in p.parts:
+                      continue
+                  yield p
+
+          seeds = []
+          for p in swift_files():
+              try:
+                  t = p.read_text(encoding="utf-8")
+              except Exception:
+                  continue
+              if re.search(r"struct (SettingLine|LauncherView)\b", t):
+                  seeds.append(p)
+          dirs = {p.parent for p in seeds}
+          total = 0
+          for d in dirs:
+              for p in d.glob("*.swift"):
+                  t = p.read_text(encoding="utf-8")
+                  n = 0
+                  for en, th in MAP.items():
+                      q = '"' + en + '"'
+                      c = t.count(q)
+                      if c:
+                          t = t.replace(q, '"' + th.replace("\\", "\\\\").replace('"', '\\"') + '"')
+                          n += c
+                  if n:
+                      p.write_text(t, encoding="utf-8")
+                      print(f"{p}: replaced {n} texts")
+                      total += n
+          print(f"Thai source patch: launcher folders {sorted(str(d) for d in dirs)}, {total} texts replaced")
+          SWIFT_TH_EOF
+          fi
+
+          ROMFS_ARGS=()
+          if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
+            ROMFS_ARGS=(--romfs separate)
+          fi
+
+          EXTRA_ARGS=()
+          if [[ -n "${PACKER_ARGS:-}" ]]; then
+            read -r -a EXTRA_ARGS <<< "$PACKER_ARGS"
+            echo "extra packer arguments: ${EXTRA_ARGS[*]}"
+          fi
+
+          # Name the game to pack. Without this the packer stops when the folder holds files of two games.
+          case " ${PACKER_ARGS:-} " in
+            *" --title-id "*) ;;
+            *) EXTRA_ARGS+=(--title-id "$DM_GAME") ;;
+          esac
+          echo "packer arguments: ${EXTRA_ARGS[*]}"
+
+          # One packer run. Without --allow-other-metal first; retry with it only
+          # when the Metal compiler check is what stopped the run.
+          run_packer() {
+            local out="$1" rc
+            set +e
+            python "$BUILD_SCRIPT" \
+              "$GAME_DIR" \
+              -k "$KEYS" \
+              -o "$out" \
+              "${ROMFS_ARGS[@]}" \
+              ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+              --env-file "$ENVF" 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
+            rc=${PIPESTATUS[0]}
+            if [[ "$rc" -ne 0 ]] && grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/packer_try.log"; then
+              echo "Retrying with --allow-other-metal (the lock file records no tested compiler)."
+              python "$BUILD_SCRIPT" \
+                "$GAME_DIR" \
+                -k "$KEYS" \
+                -o "$out" \
+                "${ROMFS_ARGS[@]}" \
+                ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+                --env-file "$ENVF" \
+                --allow-other-metal 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
+              rc=${PIPESTATUS[0]}
+            fi
+            set -e
+            return "$rc"
+          }
+
+          # GitHub's virtual Mac has no Metal 4, so it cannot capture the run-time
+          # shaders itself. Files captured on the iPhone are used instead, when there are any.
+          CAP_TMP="$RUNNER_TEMP/gl_cap_in"
+          rm -rf "$CAP_TMP"
+          mkdir -p "$CAP_TMP"
+          ZIP="$RUNNER_TEMP/gl_capture.zip"
+          CAP_COUNT=0
+          echo "working folder: $PWD"
+          echo "workspace value: $WORKSPACE"
+          if [[ -f "$ZIP" ]]; then
+            unzip -o -q "$ZIP" -d "$CAP_TMP"
+            CAP_COUNT="$(find "$CAP_TMP" -type f ! -path '*/__MACOSX/*' ! -name '._*' | wc -l | tr -d ' ')"
+          else
+            echo "No gl_capture.zip: building without captured shaders."
+          fi
+          echo "captured shader files found: $CAP_COUNT" | tee "$D/gl_capture_result.txt"
+
+          if [[ "${PATCH_GL:-true}" == "true" ]]; then
+            if python "$GLPATCH/apply_gl_nobc.py" dm/gfx/gl/hle_gl.m 2>&1 | tee "$D/gl_nobc_patch.txt"; then
+              echo "GL BC patch: applied" >> "$D/gl_capture_result.txt"
+            else
+              echo "GL BC patch: NOT applied" >> "$D/gl_capture_result.txt"
+            fi
+          fi
+
+          echo "=== pass 1: extract the game ==="
+          if ! run_packer "$OUTPUT"; then
+            # Say plainly when the disk is what stopped the packer.
+            if grep -qiE "GB free on the volume|No space left on device" "$RUNNER_TEMP/packer_try.log"; then
+              echo "::error::Not enough free disk space on the runner (see the 'Free disk space' step and the df output above). Use a runner with a bigger disk, or free more space."
+              exit 1
+            fi
+            if [[ "$CAP_COUNT" -eq 0 ]] || ! grep -q "run-time shaders" "$RUNNER_TEMP/packer_try.log"; then
+              echo "::error::The packer stopped and there are no captured shaders to continue with. If it stopped on the shader capture, pass the packer's skip flag in packer_args (see build_help.txt)."
+              exit 1
+            fi
+            # The version folder follows the game's content version, so it is looked up here.
+            VER_DIR="$(ls -d "$GAME_DIR/${DM_GAME}_build/extract"/v* 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -z "$VER_DIR" || ! -d "$VER_DIR" ]]; then
+              echo "::error::No version folder under $GAME_DIR/${DM_GAME}_build/extract was found."
+              exit 1
+            fi
+            echo "version folder: $VER_DIR"
+            rm -rf "$VER_DIR/gl_capture.partial"
+            mkdir -p "$VER_DIR/glslc_capture"
+            find "$CAP_TMP" -type f ! -path '*/__MACOSX/*' ! -name '._*' -exec cp {} "$VER_DIR/glslc_capture/" \;
+            if find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) | grep -q .; then
+              mkdir -p "$VER_DIR/gl_capture"
+              find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' -exec cp {} "$VER_DIR/gl_capture/" \;
+            fi
+            echo "=== pass 2: build with the captured shaders ==="
+            run_packer "$OUTPUT"
+          fi
+
+          echo "build: ok" >> "$D/gl_capture_result.txt"
+          cat "$D/gl_capture_result.txt"
+          ls -lh "$OUTPUT"
+
+      - name: Show why the build stopped
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          echo "--- disk ---"; df -h "$RUNNER_TEMP"
+          echo "--- memory ---"; vm_stat | head -n 12
+          echo "--- python processes ---"; ps aux | grep -i '[p]ython' | head -n 15
+          echo "--- last packer output ---"; tail -n 60 "$RUNNER_TEMP/packer_try.log"
+          exit 0
+
+      - name: Make the menus Thai
+        if: ${{ inputs.thai_menu }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/thai_menu.py" <<'THAI_PY_EOF'
+          #!/usr/bin/env python3
+          """Make an NxNative IPA's menus Thai: translates dm/launcher.json (labels, notes, choices) and
+          adds th.lproj/Localizable.strings for the texts the app draws itself. Unknown text stays English."""
+          import json, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+
+          LABELS = {
+           "Frame generation": "การสร้างเฟรมเพิ่ม", "Console mode": "โหมดคอนโซล", "Upscaling": "การอัปสเกล",
+           "HDR": "HDR", "Game language": "ภาษาในเกม", "Mute sound": "ปิดเสียง",
+           "Custom viewport": "ปรับขนาดภาพเอง", "Picture size": "ขนาดภาพ",
+           "Horizontal position": "ตำแหน่งแนวนอน", "Vertical position": "ตำแหน่งแนวตั้ง",
+           "Rotation": "การหมุนหน้าจอ", "Frame-rate counter": "ตัวนับเฟรมเรต",
+           "Touch feedback": "การสั่นเมื่อแตะ", "Menu button": "ปุ่มเมนู",
+           "Motion controls": "ควบคุมด้วยการเอียง", "Game rumble": "การสั่นของเกม",
+           "Rumble strength": "ความแรงของการสั่น", "Rumble cutoff": "ค่าตัดการสั่น",
+           "Press a button to join": "กดปุ่มเพื่อเข้าร่วม", "Buttons by letter": "แสดงปุ่มเป็นตัวอักษร",
+           "Left stick dead zone": "เดดโซนสติ๊กซ้าย", "Right stick dead zone": "เดดโซนสติ๊กขวา",
+           "Switch 2 controllers": "จอย Switch 2", "LAN play": "เล่นผ่าน LAN",
+           "Frame buffering": "การบัฟเฟอร์เฟรม", "Metal 4 pipelines": "ไปป์ไลน์ Metal 4",
+           "Pipeline prebuild": "สร้างไปป์ไลน์ล่วงหน้า", "Startup shader limit": "จำกัดจำนวน shader ตอนเริ่ม",
+           "Encode thread": "เธรดเข้ารหัสคำสั่ง", "Performance HUD": "HUD ประสิทธิภาพ",
+          }
+          NOTES = {
+           "Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.":
+            "แสดงภาพ 60 เฟรมต่อวินาทีขณะที่เกมวาด 30 เฟรม โดยสร้างเฟรมคั่นกลางระหว่างทุกสองเฟรม ใช้แรงและร้อนน้อยกว่า 60 fps จริง แต่หน่วงการควบคุมมากกว่า 60 จริง และภาพที่เคลื่อนไหวเร็วอาจเบลอ",
+           "Uses more GPU time and can increase heat.": "ใช้เวลา GPU มากขึ้นและอาจทำให้เครื่องร้อนขึ้น",
+           "Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.":
+            "ภาพสว่างขึ้นบนหน้าจอ HDR (EDR) หน้าจอที่สว่างขึ้นใช้พลังงานมากขึ้น",
+           "Sizes and moves the landscape picture while keeping its shape and the touch controls in place.":
+            "ปรับขนาดและเลื่อนภาพแนวนอนโดยคงสัดส่วนภาพและตำแหน่งปุ่มสัมผัสไว้",
+           "Relative to Fit, in landscape.": "เทียบกับโหมดพอดีหน้าจอ ในแนวนอน",
+           "Negative moves left; positive moves right.": "ค่าลบเลื่อนไปทางซ้าย ค่าบวกเลื่อนไปทางขวา",
+           "Negative moves up; positive moves down.": "ค่าลบเลื่อนขึ้น ค่าบวกเลื่อนลง",
+           "Tilt and gyro aiming; hold L3 and R3 for one second to recenter. Shaking works either way.":
+            "เล็งด้วยการเอียงและไจโร กด L3 และ R3 ค้างหนึ่งวินาทีเพื่อตั้งศูนย์ใหม่ การเขย่าใช้ได้ทั้งสองแบบ",
+           "Plays Joy-Con 2 and Pro Controller 2 over Bluetooth: hold Sync on one during the game to pair it (on iPhone and iPad, after each start). The system asks once for Bluetooth access.":
+            "เล่นกับ Joy-Con 2 และ Pro Controller 2 ผ่านบลูทูธ กด Sync ค้างที่จอยระหว่างเล่นเพื่อจับคู่ (บน iPhone และ iPad ต้องทำทุกครั้งที่เปิดเกม) ระบบจะขอสิทธิ์บลูทูธหนึ่งครั้ง",
+           "Finds other players on the same Wi-Fi. For Ethernet, enter peer addresses. The system asks for local network access when this is turned on. If a player does not appear, add their address.":
+            "ค้นหาผู้เล่นอื่นในเครือข่าย Wi-Fi เดียวกัน หากใช้สาย Ethernet ให้กรอกที่อยู่ของผู้เล่นคนอื่น ระบบจะขอสิทธิ์เครือข่ายภายในเมื่อเปิดใช้ หากไม่เห็นผู้เล่น ให้เพิ่มที่อยู่ของเขา",
+           "Up to one frame more display latency.": "ภาพอาจหน่วงเพิ่มได้สูงสุดหนึ่งเฟรม",
+           "Keeps a pipeline archive; uses more memory.": "เก็บไฟล์ไปป์ไลน์ไว้ ใช้หน่วยความจำมากขึ้น",
+           "The first start waits a few minutes for it, once.": "การเริ่มเกมครั้งแรกจะรอสักสองสามนาที เพียงครั้งเดียว",
+           "Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.":
+            "จำกัดจำนวน shader ที่เตรียมก่อนเฟรมแรก (รายการของเครื่องคุณจะถูกเตรียมก่อน และข้อจำกัดของหน่วยความจำจะหยุดการเตรียมล่วงหน้าก่อนเวลาได้แม้เลือก \"ไม่จำกัด\") ค่าต่ำช่วยให้เริ่มเกมเร็วและประหยัดหน่วยความจำ แต่จะคอมไพล์ shader ระหว่างเล่นมากขึ้น",
+          }
+          OPTIONS = {
+           "Docked": "ต่อทีวี (Docked)", "Handheld": "พกพา (Handheld)", "Standard": "มาตรฐาน", "Off": "ปิด",
+           "Automatic": "อัตโนมัติ", "Landscape": "แนวนอน", "Portrait": "แนวตั้ง", "Dimmed": "จางลง",
+           "Auto-hide": "ซ่อนอัตโนมัติ", "Default": "ค่าเริ่มต้น", "No limit": "ไม่จำกัด",
+           "Japanese": "ญี่ปุ่น", "American English": "อังกฤษ (อเมริกัน)", "British English": "อังกฤษ (บริติช)",
+           "French": "ฝรั่งเศส", "German": "เยอรมัน", "Italian": "อิตาลี", "Spanish": "สเปน",
+           "Latin American Spanish": "สเปน (ละตินอเมริกา)", "Canadian French": "ฝรั่งเศส (แคนาดา)",
+           "Dutch": "ดัตช์", "Portuguese": "โปรตุเกส", "Brazilian Portuguese": "โปรตุเกส (บราซิล)",
+           "Russian": "รัสเซีย", "Korean": "เกาหลี", "Polish": "โปแลนด์", "Thai": "ไทย",
+           "Simplified Chinese": "จีนตัวย่อ", "Traditional Chinese": "จีนตัวเต็ม",
+          }
+          # Texts the app draws itself. They only show in Thai when the app looks them up as localized keys.
+          UI = {
+           "Play": "เล่น", "Back": "กลับ", "Advanced settings": "ตั้งค่าขั้นสูง", "Game": "เกม",
+           "Controls": "ควบคุม", "Performance": "ประสิทธิภาพ", "Cloud saves": "บันทึกบนคลาวด์",
+           "Choose Folder…": "เลือกโฟลเดอร์…", "Choose Folder...": "เลือกโฟลเดอร์...", "User": "ผู้ใช้",
+           "Update prewarm list": "อัปเดตรายการเตรียมล่วงหน้า", "Update": "อัปเดต",
+           "Download the latest community prewarm list from GitHub.": "ดาวน์โหลดรายการเตรียมล่วงหน้าล่าสุดจากชุมชนบน GitHub",
+           "Contribute prewarm lists automatically": "ส่งรายการเตรียมล่วงหน้าให้ชุมชนอัตโนมัติ",
+           "Set by an env file": "ตั้งค่าโดยไฟล์ env", "Settings": "ตั้งค่า", "Done": "เสร็จสิ้น",
+           "Cancel": "ยกเลิก", "OK": "ตกลง", "Delete": "ลบ", "Close": "ปิด", "Reset": "รีเซ็ต",
+          }
+
+          def tr(d):
+              miss = []
+              for s in d.get("settings", []):
+                  lab = s.get("label")
+                  if lab in LABELS: s["label"] = LABELS[lab]
+                  elif lab: miss.append(lab)
+                  note = s.get("note")
+                  if note in NOTES: s["note"] = NOTES[note]
+                  elif note: miss.append(note[:40] + "…")
+                  for o in s.get("options") or []:
+                      if o[1] in OPTIONS: o[1] = OPTIONS[o[1]]
+              return miss
+
+          def esc(t): return t.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+          def patch(ipa):
+              ipa = Path(ipa).resolve()
+              with zipfile.ZipFile(ipa) as z:
+                  names = z.namelist()
+                  apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and n.count("/") >= 2 and n.split("/")[1].endswith(".app")})
+                  if not apps:
+                      print(f"{ipa.name}: no .app inside, skipped"); return False
+                  tmp = Path(tempfile.mkdtemp()); add = []
+                  for app in apps:
+                      lj = f"Payload/{app}/dm/launcher.json"
+                      if lj in names:
+                          d = json.loads(z.read(lj).decode("utf-8"))
+                          miss = tr(d)
+                          out = tmp / lj; out.parent.mkdir(parents=True, exist_ok=True)
+                          out.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+                          add.append(lj)
+                          print(f"{ipa.name}: translated {len(d.get('settings', []))} settings in {lj}; left in English: {miss or 'none'}")
+                      else:
+                          print(f"{ipa.name}: no {lj} (menu texts are not in the file for this build)")
+                      sp = f"Payload/{app}/th.lproj/Localizable.strings"
+                      if sp not in names:
+                          out = tmp / sp; out.parent.mkdir(parents=True, exist_ok=True)
+                          out.write_text("".join(f'"{esc(k)}" = "{esc(v)}";\n' for k, v in UI.items()), encoding="utf-8")
+                          add.append(sp)
+              if not add: return False
+              subprocess.run(["zip", "-q", str(ipa)] + add, cwd=tmp, check=True)
+              subprocess.run(["unzip", "-tq", str(ipa)], check=True, stdout=subprocess.DEVNULL)
+              print(f"{ipa.name}: Thai menu added ({len(add)} files)")
+              return True
+
+          if __name__ == "__main__":
+              for p in sys.argv[1:]:
+                  if Path(p).is_file(): patch(p)
+                  else: print(f"{p}: not found, skipped")
+          THAI_PY_EOF
+          python "$RUNNER_TEMP/thai_menu.py" "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/NxNative-plain.ipa"
+
+      - name: Collect shader diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          cp "$RUNNER_TEMP/bc.env" "$D/env_baked.txt" 2>/dev/null
+          df -h "$RUNNER_TEMP" > "$D/disk.txt" 2>&1
+          find "$RUNNER_TEMP/GameFiles" \
+            \( -path '*gl_capture*' -o -path '*glslc_capture*' -o -name 'gl_shaders*' -o -name 'shader_manifest*' -o -name '*.mvgl' \) \
+            -type f -exec ls -l {} + 2>/dev/null | head -n 400 > "$D/shader_files.txt"
+          find "$RUNNER_TEMP/GameFiles" -maxdepth 3 -name 'game.tsv' \
+            -exec cp {} "$D/game_profile.tsv" \; 2>/dev/null
+          ls -la "$D"
+          exit 0
+
+      - name: Upload the results to Gofile
+        if: ${{ always() && inputs.upload_gofile }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+          UPLOAD_ROMFS: ${{ inputs.gofile_romfs }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          LINKS="$D/gofile_links.txt"
+          : > "$LINKS"
+
+          # A Gofile link opens for anyone who has it, so the links are only shown for a private repository.
+          PRIVATE="${REPO_PRIVATE:-}"
+          if [[ -z "$PRIVATE" ]]; then
+            PRIVATE="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private 2>/dev/null)"
+          fi
+          SHOW_LINKS=true
+          if [[ "$PRIVATE" != "true" ]]; then
+            if [[ -z "${GOFILE_TOKEN:-}" ]]; then
+              echo "::warning::Skipped the Gofile upload: this repository is not private, and a link would show in a public log. Make the repository private, or add the GOFILE_TOKEN secret (the files then go to your own Gofile account and no link is printed)."
+              exit 0
+            fi
+            SHOW_LINKS=false
+            echo "Public repository: the files go to your own Gofile account and no link is printed."
+          fi
+
+          cat > "$RUNNER_TEMP/gofile_json.py" <<'GOFILE_JSON_EOF'
+          import json, sys
+
+          mode = sys.argv[1]
+          try:
+              d = json.load(sys.stdin)
+              if d.get("status") != "ok":
+                  raise ValueError("not ok")
+              data = d["data"]
+              if mode == "link":
+                  print(data.get("downloadPage") or "https://gofile.io/d/" + data["code"])
+              else:
+                  print(data["servers"][0]["name"])
+          except Exception:
+              print("")
+          GOFILE_JSON_EOF
+
+          gofile_upload() {
+            local file="$1" resp link server attempt
+            local auth=()
+            if [[ -n "${GOFILE_TOKEN:-}" ]]; then
+              auth=(-H "Authorization: Bearer ${GOFILE_TOKEN}" -F "token=${GOFILE_TOKEN}")
+            fi
+            for attempt in 1 2 3; do
+              resp="$(curl -sS ${auth[@]+"${auth[@]}"} -F "file=@${file}" "https://upload.gofile.io/uploadfile" 2>>"$D/gofile_errors.txt")"
+              link="$(printf '%s' "$resp" | python3 "$RUNNER_TEMP/gofile_json.py" link)"
+              if [[ -n "$link" ]]; then echo "$link"; return 0; fi
+              # The older way: ask for a server, then upload to it.
+              server="$(curl -sS "https://api.gofile.io/servers" 2>>"$D/gofile_errors.txt" | python3 "$RUNNER_TEMP/gofile_json.py" server)"
+              if [[ -n "$server" ]]; then
+                resp="$(curl -sS ${auth[@]+"${auth[@]}"} -F "file=@${file}" "https://${server}.gofile.io/uploadFile" 2>>"$D/gofile_errors.txt")"
+                link="$(printf '%s' "$resp" | python3 "$RUNNER_TEMP/gofile_json.py" link)"
+                if [[ -n "$link" ]]; then echo "$link"; return 0; fi
+              fi
+              echo "Gofile upload attempt $attempt failed. Answer: ${resp:0:200}" >&2
+              sleep $((attempt * 30))
+            done
+            return 1
+          }
+
+          FILES=()
+          IPA="$RUNNER_TEMP/NxNative.ipa"
+          PLAIN="$RUNNER_TEMP/NxNative-plain.ipa"
+          if [[ -s "$IPA" ]]; then FILES+=("$IPA"); fi
+          if [[ -s "$PLAIN" ]] && ! cmp -s "$IPA" "$PLAIN"; then FILES+=("$PLAIN"); fi
+          if [[ "${UPLOAD_ROMFS:-false}" == "true" ]]; then
+            ROMFS="$(find "$RUNNER_TEMP" -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) 2>/dev/null | head -n 1)"
+            if [[ -n "$ROMFS" ]]; then FILES+=("$ROMFS"); else echo "RomFS.img was not found."; fi
+          fi
+          if [[ ${#FILES[@]} -eq 0 ]]; then
+            echo "Nothing to upload."
+            exit 0
+          fi
+
+          if [[ "$SHOW_LINKS" == "true" ]]; then
+            {
+              echo "## ลิงก์ดาวน์โหลด (Gofile)"
+              echo "ใครมีลิงก์ก็เปิดได้ อย่าแชร์ต่อ"
+              echo
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+
+          for F in "${FILES[@]}"; do
+            NAME="$(basename "$F")"
+            echo "Uploading $NAME ($(wc -c < "$F" | tr -d ' ') bytes) to Gofile..."
+            LINK="$(gofile_upload "$F")"
+            if [[ -n "$LINK" && "$SHOW_LINKS" == "true" ]]; then
+              echo "$NAME: $LINK" | tee -a "$LINKS"
+              echo "- $NAME: $LINK" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            elif [[ -n "$LINK" ]]; then
+              echo "$NAME: uploaded to your Gofile account (the link is not printed in a public repository)."
+            else
+              echo "::warning::The Gofile upload of $NAME failed (see diag/gofile_errors.txt)."
+              echo "- $NAME: อัปโหลดไม่สำเร็จ" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+          done
+          exit 0
+
+      - name: Publish results to a private release (no artifact quota)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_ROMFS: ${{ inputs.publish_romfs }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        shell: bash
+        run: |
+          set +e
+          shopt -s nullglob
+          OUT="$RUNNER_TEMP/release-files"
+          PARTS="$RUNNER_TEMP/romfs-parts"
+          mkdir -p "$OUT" "$PARTS" "$RUNNER_TEMP/diag"
+          # The tag has to be new every run, or the release cannot be created.
+          TAG="build-${GITHUB_RUN_ID}"
+
+          if [[ -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
+            cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
+          fi
+          if [[ -s "$RUNNER_TEMP/NxNative-plain.ipa" ]] && ! cmp -s "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/NxNative-plain.ipa"; then
+            cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUT/NxNative-plain.ipa"
+          fi
+
+          # A release of a public repository is open to everyone, so the IPA and the game image stay out of it.
+          PRIVATE="${REPO_PRIVATE:-}"
+          if [[ -z "$PRIVATE" ]]; then
+            PRIVATE="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private 2>/dev/null)"
+          fi
+          if [[ "$PRIVATE" != "true" ]]; then
+            rm -f "$OUT/NxNative.ipa" "$OUT/NxNative-plain.ipa"
+            PUBLISH_ROMFS=false
+            echo "::warning::This repository is not private, so the IPA and the game image are NOT put in its release. Make the repository private to get them there."
+          fi
+
+          find "$RUNNER_TEMP" -path "$OUT" -prune -o -type f -iname '*romfs*' -exec ls -l {} + > "$RUNNER_TEMP/diag/romfs_search.txt" 2>&1
+
+          if [[ -d "$RUNNER_TEMP/diag" ]]; then
+            (cd "$RUNNER_TEMP" && zip -qr "$OUT/NxNative-Diagnostics.zip" diag)
+          fi
+
+          cd "$RUNNER_TEMP"
+          LOG_ITEMS=()
+          for p in GameFiles/*_build/logs GameFiles/*_build/profile GameFiles/*_survey/survey.md; do
+            LOG_ITEMS+=("$p")
+          done
+          if [[ ${#LOG_ITEMS[@]} -gt 0 ]]; then
+            zip -qr "$OUT/NxNative-Build-Logs.zip" "${LOG_ITEMS[@]}"
+          fi
+
+          # 1) The small files first, so the IPA is never lost to a problem with the big image.
+          ls -lh "$OUT"
+          if [[ -n "$(ls -A "$OUT")" ]]; then
+            gh release create "$TAG" "$OUT"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Build ${GITHUB_RUN_NUMBER} (run ${GITHUB_RUN_ID})" \
+              --notes "Private build output (IPA, diagnostics, logs). The game image, if published, is in RomFS.img.part-* files."
+            if [[ $? -ne 0 ]]; then
+              echo "::warning::The release could not be created."
+            fi
+          else
+            echo "Nothing to publish."
+          fi
+
+          # 2) The game image (RomFS.img): cut into 1900 MiB parts, one part at a time:
+          #    write a part, upload it, delete it. Only about 2 GB of extra disk is used.
+          if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
+            ROMFS="$(find "$RUNNER_TEMP" -path "$OUT" -prune -o -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
+            if [[ -z "$ROMFS" ]]; then
+              echo "RomFS.img was not found (see diag/romfs_search.txt)"
+            else
+              echo "RomFS found: $ROMFS ($(wc -c < "$ROMFS" | tr -d ' ') bytes)"
+              # Free the disk: the game package and the leftovers of the extraction are not needed any more.
+              rm -rf "$RUNNER_TEMP/nxnative"
+              rm -f "$RUNNER_TEMP"/GameFiles/*.xci "$RUNNER_TEMP"/GameFiles/*.nsp "$RUNNER_TEMP"/GameFiles/*.xcz "$RUNNER_TEMP"/GameFiles/*.nsz
+              for d in "$RUNNER_TEMP"/GameFiles/*_build/extract/*/; do
+                find "$d" -mindepth 1 -maxdepth 1 ! -name 'RomFS.img' ! -name 'icon.jpg' -exec rm -rf {} + 2>/dev/null
+              done
+              df -h "$RUNNER_TEMP" || true
+              python3 - "$ROMFS" "$PARTS" "$TAG" "$GITHUB_REPOSITORY" <<'ROMFS_UP_EOF'
+          import hashlib, os, subprocess, sys, time
+
+          img, outdir, tag, repo = sys.argv[1:5]
+          CH = int(os.environ.get("NXN_PART_BYTES", 1900 * 1024 * 1024))
+
+          def name(i):
+              return "RomFS.img.part-" + chr(97 + i // 26) + chr(97 + i % 26)
+
+          def upload(path):
+              for attempt in (1, 2, 3):
+                  r = subprocess.run(["gh", "release", "upload", tag, path, "--repo", repo, "--clobber"])
+                  if r.returncode == 0:
+                      return True
+                  print(f"upload failed (attempt {attempt}), retrying", flush=True)
+                  time.sleep(20 * attempt)
+              return False
+
+          h = hashlib.sha256()
+          ok = True
+          count = 0
+          with open(img, "rb") as f:
+              while True:
+                  part = os.path.join(outdir, name(count))
+                  n = 0
+                  with open(part, "wb") as o:
+                      left = CH
+                      while left > 0:
+                          b = f.read(min(left, 64 * 1024 * 1024))
+                          if not b:
+                              break
+                          o.write(b); h.update(b)
+                          left -= len(b); n += len(b)
+                  if n == 0:
+                      os.remove(part)
+                      break
+                  print(f"{name(count)}: {n:,} bytes, uploading...", flush=True)
+                  good = upload(part)
+                  os.remove(part)
+                  if not good:
+                      ok = False
+                      print(f"::error::Upload of {name(count)} failed", flush=True)
+                      break
+                  count += 1
+                  if n < CH:
+                      break
+          if ok:
+              sha = os.path.join(outdir, "RomFS.sha256.txt")
+              with open(sha, "w") as o:
+                  o.write(f"{h.hexdigest()}  RomFS.img\n")
+              upload(sha)
+          print(f"RomFS parts uploaded: {count}, complete: {ok}", flush=True)
+          ROMFS_UP_EOF
+            fi
+          fi
+          exit 0
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf \
+            "$RUNNER_TEMP/nxnative" \
+            "$RUNNER_TEMP/GameFiles" \
+            "$RUNNER_TEMP/gl_cap_in" \
+            "$RUNNER_TEMP/glpatch" \
+            "$RUNNER_TEMP/release-files"
