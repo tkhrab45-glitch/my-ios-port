@@ -1,0 +1,555 @@
+workflows:
+  nxnative-thai-build:
+    name: NxNative สร้าง IPA (ทุกเกม เมนูไทย)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - game_config
+      xcode: latest
+      vars:
+        DEVICE_MODE: "nobc"
+        PROFILE_ID: ""
+        LOW_MEMORY_MODE: "false"
+        PATCH_GL_BC: "true"
+        BC_DECODE_ALL: "true"
+        SKIP_GLSLC_CAPTURE: "true"
+        THAI_MENU: "true"
+        UPLOAD_GOFILE: "true"
+        UPLOAD_ROMFS: "true"
+        EXTRA_ENV: ""
+        PACKER_ARGS: ""
+
+    scripts:
+      - name: Check Title ID & Checkout Engine
+        script: |
+          set -euo pipefail
+          if [[ -n "${PROFILE_ID:-}" ]] && [[ ! "$PROFILE_ID" =~ ^[0-9A-Fa-f]{16}$ ]]; then
+            echo "ERROR: PROFILE_ID must be empty or 16 hex characters."
+            exit 1
+          fi
+
+          if [[ "${DEVICE_MODE:-nobc}" == "standard" ]]; then
+            echo "Cloning standard nxnative (A17 Pro or newer)..."
+            git clone --recursive https://github.com/seedds/nxnative.git nxnative
+          else
+            echo "Cloning nxnative-nobc (iPhone 15 / A16 or older)..."
+            git clone --recursive -b no-bc https://github.com/mianmuhammadse/nxnative-nobc.git nxnative
+          fi
+
+      - name: Install Dependencies
+        script: |
+          set -euo pipefail
+          brew install python3 xcodegen zstd spirv-cross glslang unar jq
+          xcodebuild -downloadComponent MetalToolchain || true
+          pip3 install --break-system-packages --upgrade pip
+          pip3 install --break-system-packages lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+
+      - name: Download Game Files & Keys
+        script: |
+          set -euo pipefail
+          WORK="$CM_BUILD_DIR/work_nxn"
+          mkdir -p "$WORK"
+
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "ERROR: A required download URL is empty (check GAME_URL and KEYS_URL)."
+              exit 1
+            fi
+
+            file_id="$(python3 - "$url" <<'PY'
+          import re, sys
+          from urllib.parse import urlparse, parse_qs
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+          )"
+
+            echo "Downloading $(basename "$output")..."
+            gdown "$file_id" -O "$output"
+            if [[ ! -s "$output" ]]; then
+              echo "ERROR: Downloaded file is empty."
+              exit 1
+            fi
+          }
+
+          download_file "${GAME_URL:-}" "$WORK/game.download"
+          download_file "${KEYS_URL:-}" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" && "${UPDATE_URL}" != "-" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          fi
+
+          if [[ -n "${DLC_URL:-}" && "${DLC_URL}" != "-" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract Archives & Detect Title ID
+        script: |
+          set -euo pipefail
+          WORK="$CM_BUILD_DIR/work_nxn"
+          GAME_DIR="$CM_BUILD_DIR/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python3 - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil, subprocess, sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          archive_signatures = (
+              b"Rar!\x1a\x07\x00",
+              b"Rar!\x1a\x07\x01\x00",
+              b"PK\x03\x04",
+              b"PK\x05\x06",
+              b"PK\x07\x08",
+              b"7z\xbc\xaf\x27\x1c",
+          )
+
+          def detect_package_type(path):
+              with path.open("rb") as f:
+                  header = f.read(0x110)
+              if header[:4] == b"PFS0":
+                  return ".nsp"
+              if header[:4] == b"HEAD" or header[0x100:0x104] == b"HEAD":
+                  return ".xci"
+              return None
+
+          def add_package(source, label):
+              target = game_dir / source.name
+              if target.exists():
+                  return
+              shutil.move(str(source), str(target))
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  return
+              with source.open("rb") as f:
+                  signature = f.read(0x110)
+              is_archive = any(signature.startswith(magic) for magic in archive_signatures)
+
+              if is_archive:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+                  source.unlink()
+                  for p in sorted(extract_dir.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in package_extensions:
+                          add_package(p, label)
+              else:
+                  ext = detect_package_type(source) or ".nsp"
+                  target = game_dir / f"{label}{ext}"
+                  shutil.move(str(source), str(target))
+                  print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          process_download("game")
+          process_download("update")
+          process_download("dlc")
+          PY
+
+          python3 - "$GAME_DIR" "${PROFILE_ID:-}" "$WORK/title_id.txt" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          game_dir = Path(sys.argv[1])
+          typed = sys.argv[2].strip().upper()
+          out_file = Path(sys.argv[3])
+          HEX16 = re.compile(r"^[0-9A-F]{16}$")
+
+          def finish(tid, how):
+              print(f"Title ID: {tid} ({how})")
+              out_file.write_text(tid)
+              sys.exit(0)
+
+          def family(tid):
+              n = int(tid, 16)
+              if n & 0x1000:
+                  return f"{n & ~0x1FFF:016X}"
+              return f"{n & ~0xFFF:016X}"
+
+          files = []
+          for p in sorted(game_dir.iterdir(), key=lambda x: x.stat().st_size, reverse=True):
+              if not p.is_file() or p.suffix.lower() not in (".nsp", ".xci", ".nsz", ".xcz"):
+                  continue
+              with p.open("rb") as f:
+                  head = f.read(4 * 1024 * 1024)
+              ids = [m.group(1)[:16].decode().upper() for m in re.finditer(rb"([0-9A-Fa-f]{32})\.tik", head)]
+              ids += [m.group(1).upper() for m in re.finditer(r"\[([0-9A-Fa-f]{16})\]", p.name)]
+              ids = sorted({i for i in ids if HEX16.match(i) and i.startswith("01")})
+              fams = sorted({family(i) for i in ids})
+              files.append((p.name, fams))
+
+          by_game = {}
+          for name, fams in files:
+              for g in fams:
+                  by_game.setdefault(g, []).append(name)
+
+          if typed:
+              finish(typed, "typed")
+          if not by_game:
+              print("ERROR: Could not detect Title ID. Set PROFILE_ID in Environment Variables.")
+              sys.exit(1)
+          finish(next(iter(by_game)), "detected from game files")
+          PY
+
+      - name: Build Unsigned IPA (No-BC Patch & Thai Source)
+        script: |
+          set -euo pipefail
+          WORK="$CM_BUILD_DIR/work_nxn"
+          GAME_DIR="$CM_BUILD_DIR/GameFiles"
+          OUTPUT="$CM_BUILD_DIR/NxNative.ipa"
+          KEYS="$WORK/prod.keys"
+          ENVF="$WORK/bc.env"
+          DM_GAME="$(cat "$WORK/title_id.txt")"
+
+          cd "$CM_BUILD_DIR/nxnative"
+
+          # GL texture patch for GPUs without BC (A15 / A16 and older)
+          cat > "$WORK/apply_gl_nobc.py" <<'NOBC_PATCH_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/gl/hle_gl.m")
+          if not path.is_file():
+              print("hle_gl.m not found, skipping"); sys.exit(0)
+          src = path.read_text(encoding="utf-8")
+          if "nobc_gl(void)" in src:
+              print("already patched"); sys.exit(0)
+          if not (path.parent.parent / "tex" / "nvn_bcdec.h").is_file():
+              print("no dm/gfx/tex/nvn_bcdec.h: NOT patched"); sys.exit(0)
+
+          INCLUDE_ANCHOR = '#include "gl_aliases.h"\n'
+          INCLUDE = INCLUDE_ANCHOR + '#include "../tex/nvn_bcdec.h"\n'
+
+          HELPERS = r'''static int nobc_gl(void) {
+              static int v = -1;
+              if (v < 0) {
+                  const char *e = getenv("DM_GL_BC_CPU");
+                  v = (e && *e) ? (strcmp(e, "0") != 0) : ![g_dev supportsBCTextureCompression];
+              }
+              return v;
+          }
+          static uint32_t nobc_code(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: return 0x42;      case MTLPixelFormatBC1_RGBA_sRGB: return 0x46;
+              case MTLPixelFormatBC2_RGBA: return 0x43;      case MTLPixelFormatBC2_RGBA_sRGB: return 0x47;
+              case MTLPixelFormatBC3_RGBA: return 0x44;      case MTLPixelFormatBC3_RGBA_sRGB: return 0x48;
+              case MTLPixelFormatBC4_RUnorm: return 0x49;    case MTLPixelFormatBC4_RSnorm: return 0x4a;
+              case MTLPixelFormatBC5_RGUnorm: return 0x4b;   case MTLPixelFormatBC5_RGSnorm: return 0x4c;
+              case MTLPixelFormatBC7_RGBAUnorm: return 0x4d; case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 0x4e;
+              case MTLPixelFormatBC6H_RGBFloat: return 0x4f; case MTLPixelFormatBC6H_RGBUfloat: return 0x50;
+              default: return 0;
+              }
+          }
+          static MTLPixelFormat nobc_pf(MTLPixelFormat pf) {
+              uint32_t upf; int bpp; uint32_t c = nobc_code(pf);
+              return c && nvn_bc_unpacked(c, &upf, &bpp) ? (MTLPixelFormat)upf : pf;
+          }
+          static int nobc_tex(const tex_t *t) { return t->fmt >= 0 && nobc_gl() && nobc_code(g_fmt[t->fmt].pf) != 0; }
+          '''
+
+          WRAPPER = r'''static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch);
+          static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
+              uint32_t code = nobc_code(g_fmt[t->fmt].pf), upf; int bpp;
+              if (!data || !w || !h || !nvn_bc_unpacked(code, &upf, &bpp)) return;
+              size_t dp = (size_t)w * (size_t)bpp;
+              uint8_t *tmp = (uint8_t *)calloc((size_t)h, dp);
+              if (!tmp) return;
+              nvn_bc_decode(code, (const uint8_t *)data, pitch, w, h, tmp, dp);
+              tex_write_raw(t, face, lv, x, y, z, w, h, tmp, dp);
+              free(tmp);
+          }
+          static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              g_n_up++;
+              size_t rows = nobc_tex(t) ? (size_t)h : fmt_rows(t->fmt, h);
+          '''
+
+          old_hdr = ("static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {\n"
+                     "    g_n_up++;\n"
+                     "    size_t rows = fmt_rows(t->fmt, h);\n")
+
+          if all(s in src for s in (INCLUDE_ANCHOR, "// Make the Metal texture from the levels given so far:", "td.pixelFormat = m->pf; td.width = t->w;", old_hdr)):
+              src = src.replace(INCLUDE_ANCHOR, INCLUDE, 1)
+              src = src.replace("// Make the Metal texture from the levels given so far:", HELPERS + "// Make the Metal texture from the levels given so far:", 1)
+              src = src.replace("td.pixelFormat = m->pf; td.width = t->w;", "td.pixelFormat = nobc_gl() ? nobc_pf(m->pf) : m->pf; td.width = t->w;", 1)
+              src = src.replace(old_hdr, WRAPPER, 1)
+              path.write_text(src, encoding="utf-8")
+              print("patched", path)
+          else:
+              print("anchors did not match, skipping GL BC patch")
+          NOBC_PATCH_PY_EOF
+
+          if [[ "${PATCH_GL_BC:-true}" == "true" ]]; then
+            python3 "$WORK/apply_gl_nobc.py" dm/gfx/gl/hle_gl.m || true
+          fi
+
+          cat <<'EOF' > "$ENVF"
+          DM_PROF_TEX_BC_CPU=1
+          DM_SHOW_FPS=1
+          EOF
+
+          if [[ "${BC_DECODE_ALL:-true}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_NO_BC_ASTC=0
+          DM_GL_BC_CPU=1
+          EOF
+          fi
+
+          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
+          DM_FPS_TARGET=30
+          EOF
+          fi
+
+          if [[ -n "${EXTRA_ENV:-}" ]]; then
+            echo "$EXTRA_ENV" | tr ';' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
+          fi
+
+          if [[ -f "$GAME_DIR/game.nsp" ]]; then
+            mv "$GAME_DIR/game.nsp" "$GAME_DIR/Game [$DM_GAME][v0].nsp"
+          fi
+          if [[ -f "$GAME_DIR/update.nsp" ]]; then
+            UPD_ID="${DM_GAME%000}800"
+            mv "$GAME_DIR/update.nsp" "$GAME_DIR/Update [$UPD_ID][v65536].nsp"
+          fi
+
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1)"
+
+          if [[ "${SKIP_GLSLC_CAPTURE:-true}" == "true" ]]; then
+            export NXN_SKIP_GLSLC_CAPTURE=1
+            python3 - "$BUILD_SCRIPT" <<'SKIP_PATCH_EOF'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+          if "NXN_SKIP_GLSLC_CAPTURE" not in text:
+              anchor = "    if not got or (want and not got >= want):\n        PROG.end(ok=False)\n"
+              start = text.find("def capture_glslc(")
+              idx = text.find(anchor, start) if start >= 0 else -1
+              if idx >= 0:
+                  add = (
+                      "    if not got and os.environ.get('NXN_SKIP_GLSLC_CAPTURE') == '1':\n"
+                      "        say('[RED] NXN: skipping empty glslc capture')\n"
+                      "        rmtree(cap); rmtree(rd); (d / 'glslc_capture').mkdir(parents=True, exist_ok=True)\n"
+                      "        PROG.end('skipped: no shaders captured'); return\n"
+                  )
+                  path.write_text(text[:idx] + add + text[idx:], encoding="utf-8")
+                  print("skip patch applied")
+          SKIP_PATCH_EOF
+          fi
+
+          if [[ "${THAI_MENU:-true}" == "true" ]]; then
+            python3 - <<'SWIFT_TH_EOF'
+          import re
+          from pathlib import Path
+          MAP = {
+              "Update prewarm list": "อัปเดตรายการเตรียมล่วงหน้า",
+              "Download the latest community prewarm list from GitHub.": "ดาวน์โหลดรายการเตรียมล่วงหน้าล่าสุดจากชุมชนบน GitHub",
+              "Contribute prewarm lists automatically": "ส่งรายการเตรียมล่วงหน้าให้ชุมชนอัตโนมัติ",
+              "Downloads the latest GitHub prewarm list and sends only added pso_user.tsv rows, the game title ID, and version to the nxnative inbox.":
+                  "ดาวน์โหลดรายการเตรียมล่วงหน้าล่าสุดจาก GitHub และส่งเฉพาะแถว pso_user.tsv ที่เพิ่มใหม่ รหัสเกม และเวอร์ชัน ไปยังกล่องรับของ nxnative",
+          }
+          for p in Path(".").rglob("*.swift"):
+              if ".git" in p.parts: continue
+              try: t = p.read_text(encoding="utf-8")
+              except Exception: continue
+              if re.search(r"struct (SettingLine|LauncherView)\b", t):
+                  for sp in p.parent.glob("*.swift"):
+                      st = sp.read_text(encoding="utf-8")
+                      for en, th in MAP.items():
+                          st = st.replace('"' + en + '"', '"' + th + '"')
+                      sp.write_text(st, encoding="utf-8")
+          SWIFT_TH_EOF
+          fi
+
+          CHAIN="$(find . -name dmsh_chain.py -type f -print -quit)"
+          [[ -n "$CHAIN" ]] && python3 "$CHAIN" --update-lock && python3 "$CHAIN" --header || true
+
+          ROMFS_ARGS=()
+          if python3 "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
+            ROMFS_ARGS=(--romfs separate)
+          fi
+
+          EXTRA_ARGS=()
+          if [[ -n "${PACKER_ARGS:-}" ]]; then
+            read -r -a EXTRA_ARGS <<< "$PACKER_ARGS"
+          fi
+          case " ${PACKER_ARGS:-} " in
+            *" --title-id "*) ;;
+            *) EXTRA_ARGS+=(--title-id "$DM_GAME") ;;
+          esac
+
+          python3 "$BUILD_SCRIPT" \
+            "$GAME_DIR" \
+            -k "$KEYS" \
+            -o "$OUTPUT" \
+            "${ROMFS_ARGS[@]}" \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            --env-file "$ENVF" \
+            --allow-other-metal
+
+      - name: Translate IPA Launcher Menus to Thai
+        script: |
+          set -euo pipefail
+          if [[ "${THAI_MENU:-true}" != "true" ]]; then exit 0; fi
+          cat > "$CM_BUILD_DIR/thai_menu.py" <<'THAI_PY_EOF'
+          import json, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+
+          LABELS = {
+           "Frame generation": "การสร้างเฟรมเพิ่ม", "Console mode": "โหมดคอนโซล", "Upscaling": "การอัปสเกล",
+           "HDR": "HDR", "Game language": "ภาษาในเกม", "Mute sound": "ปิดเสียง",
+           "Custom viewport": "ปรับขนาดภาพเอง", "Picture size": "ขนาดภาพ",
+           "Horizontal position": "ตำแหน่งแนวนอน", "Vertical position": "ตำแหน่งแนวตั้ง",
+           "Rotation": "การหมุนหน้าจอ", "Frame-rate counter": "ตัวนับเฟรมเรต",
+           "Touch feedback": "การสั่นเมื่อแตะ", "Menu button": "ปุ่มเมนู",
+           "Motion controls": "ควบคุมด้วยการเอียง", "Game rumble": "การสั่นของเกม",
+           "Rumble strength": "ความแรงของการสั่น", "Rumble cutoff": "ค่าตัดการสั่น",
+           "Press a button to join": "กดปุ่มเพื่อเข้าร่วม", "Buttons by letter": "แสดงปุ่มเป็นตัวอักษร",
+           "Left stick dead zone": "เดดโซนสติ๊กซ้าย", "Right stick dead zone": "เดดโซนสติ๊กขวา",
+           "Switch 2 controllers": "จอย Switch 2", "LAN play": "เล่นผ่าน LAN",
+           "Frame buffering": "การบัฟเฟอร์เฟรม", "Metal 4 pipelines": "ไปป์ไลน์ Metal 4",
+           "Pipeline prebuild": "สร้างไปป์ไลน์ล่วงหน้า", "Startup shader limit": "จำกัดจำนวน shader ตอนเริ่ม",
+           "Encode thread": "เธรดเข้ารหัสคำสั่ง", "Performance HUD": "HUD ประสิทธิภาพ",
+          }
+          NOTES = {
+           "Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.":
+            "แสดงภาพ 60 เฟรมต่อวินาทีขณะที่เกมวาด 30 เฟรม โดยสร้างเฟรมคั่นกลางระหว่างทุกสองเฟรม ใช้แรงและร้อนน้อยกว่า 60 fps จริง แต่หน่วงการควบคุมมากกว่า 60 จริง และภาพที่เคลื่อนไหวเร็วอาจเบลอ",
+           "Uses more GPU time and can increase heat.": "ใช้เวลา GPU มากขึ้นและอาจทำให้เครื่องร้อนขึ้น",
+           "Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.":
+            "ภาพสว่างขึ้นบนหน้าจอ HDR (EDR) หน้าจอที่สว่างขึ้นใช้พลังงานมากขึ้น",
+           "Sizes and moves the landscape picture while keeping its shape and the touch controls in place.":
+            "ปรับขนาดและเลื่อนภาพแนวนอนโดยคงสัดส่วนภาพและตำแหน่งปุ่มสัมผัสไว้",
+           "Relative to Fit, in landscape.": "เทียบกับโหมดพอดีหน้าจอ ในแนวนอน",
+           "Negative moves left; positive moves right.": "ค่าลบเลื่อนไปทางซ้าย ค่าบวกเลื่อนไปทางขวา",
+           "Negative moves up; positive moves down.": "ค่าลบเลื่อนขึ้น ค่าบวกเลื่อนลง",
+           "Tilt and gyro aiming; hold L3 and R3 for one second to recenter. Shaking works either way.":
+            "เล็งด้วยการเอียงและไจโร กด L3 และ R3 ค้างหนึ่งวินาทีเพื่อตั้งศูนย์ใหม่ การเขย่าใช้ได้ทั้งสองแบบ",
+           "Plays Joy-Con 2 and Pro Controller 2 over Bluetooth: hold Sync on one during the game to pair it (on iPhone and iPad, after each start). The system asks once for Bluetooth access.":
+            "เล่นกับ Joy-Con 2 และ Pro Controller 2 ผ่านบลูทูธ กด Sync ค้างที่จอยระหว่างเล่นเพื่อจับคู่ (บน iPhone และ iPad ต้องทำทุกครั้งที่เปิดเกม) ระบบจะขอสิทธิ์บลูทูธหนึ่งครั้ง",
+           "Finds other players on the same Wi-Fi. For Ethernet, enter peer addresses. The system asks for local network access when this is turned on. If a player does not appear, add their address.":
+            "ค้นหาผู้เล่นอื่นในเครือข่าย Wi-Fi เดียวกัน หากใช้สาย Ethernet ให้กรอกที่อยู่ของผู้เล่นคนอื่น ระบบจะขอสิทธิ์เครือข่ายภายในเมื่อเปิดใช้ หากไม่เห็นผู้เล่น ให้เพิ่มที่อยู่ของเขา",
+           "Up to one frame more display latency.": "ภาพอาจหน่วงเพิ่มได้สูงสุดหนึ่งเฟรม",
+           "Keeps a pipeline archive; uses more memory.": "เก็บไฟล์ไปป์ไลน์ไว้ ใช้หน่วยความจำมากขึ้น",
+           "The first start waits a few minutes for it, once.": "การเริ่มเกมครั้งแรกจะรอสักสองสามนาที เพียงครั้งเดียว",
+           "Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.":
+            "จำกัดจำนวน shader ที่เตรียมก่อนเฟรมแรก (รายการของเครื่องคุณจะถูกเตรียมก่อน และข้อจำกัดของหน่วยความจำจะหยุดการเตรียมล่วงหน้าก่อนเวลาได้แม้เลือก \"ไม่จำกัด\") ค่าต่ำช่วยให้เริ่มเกมเร็วและประหยัดหน่วยความจำ แต่จะคอมไพล์ shader ระหว่างเล่นมากขึ้น",
+          }
+          OPTIONS = {
+           "Docked": "ต่อทีวี (Docked)", "Handheld": "พกพา (Handheld)", "Standard": "มาตรฐาน", "Off": "ปิด",
+           "Automatic": "อัตโนมัติ", "Landscape": "แนวนอน", "Portrait": "แนวตั้ง", "Dimmed": "จางลง",
+           "Auto-hide": "ซ่อนอัตโนมัติ", "Default": "ค่าเริ่มต้น", "No limit": "ไม่จำกัด",
+           "Japanese": "ญี่ปุ่น", "American English": "อังกฤษ (อเมริกัน)", "British English": "อังกฤษ (บริติช)",
+           "French": "ฝรั่งเศส", "German": "เยอรมัน", "Italian": "อิตาลี", "Spanish": "สเปน",
+           "Latin American Spanish": "สเปน (ละตินอเมริกา)", "Canadian French": "ฝรั่งเศส (แคนาดา)",
+           "Dutch": "ดัตช์", "Portuguese": "โปรตุเกส", "Brazilian Portuguese": "โปรตุเกส (บราซิล)",
+           "Russian": "รัสเซีย", "Korean": "เกาหลี", "Polish": "โปแลนด์", "Thai": "ไทย",
+           "Simplified Chinese": "จีนตัวย่อ", "Traditional Chinese": "จีนตัวเต็ม",
+          }
+          UI = {
+           "Play": "เล่น", "Back": "กลับ", "Advanced settings": "ตั้งค่าขั้นสูง", "Game": "เกม",
+           "Controls": "ควบคุม", "Performance": "ประสิทธิภาพ", "Cloud saves": "บันทึกบนคลาวด์",
+           "Choose Folder…": "เลือกโฟลเดอร์…", "Choose Folder...": "เลือกโฟลเดอร์...", "User": "ผู้ใช้",
+           "Update prewarm list": "อัปเดตรายการเตรียมล่วงหน้า", "Update": "อัปเดต",
+           "Download the latest community prewarm list from GitHub.": "ดาวน์โหลดรายการเตรียมล่วงหน้าล่าสุดจากชุมชนบน GitHub",
+           "Contribute prewarm lists automatically": "ส่งรายการเตรียมล่วงหน้าให้ชุมชนอัตโนมัติ",
+           "Set by an env file": "ตั้งค่าโดยไฟล์ env", "Settings": "ตั้งค่า", "Done": "เสร็จสิ้น",
+           "Cancel": "ยกเลิก", "OK": "ตกลง", "Delete": "ลบ", "Close": "ปิด", "Reset": "รีเซ็ต",
+          }
+
+          def tr(d):
+              for s in d.get("settings", []):
+                  if s.get("label") in LABELS: s["label"] = LABELS[s["label"]]
+                  if s.get("note") in NOTES: s["note"] = NOTES[s["note"]]
+                  for o in s.get("options") or []:
+                      if o[1] in OPTIONS: o[1] = OPTIONS[o[1]]
+
+          def esc(t): return t.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+          ipa = Path(sys.argv[1]).resolve()
+          with zipfile.ZipFile(ipa) as z:
+              names = z.namelist()
+              apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and n.count("/") >= 2 and n.split("/")[1].endswith(".app")})
+              tmp = Path(tempfile.mkdtemp()); add = []
+              for app in apps:
+                  lj = f"Payload/{app}/dm/launcher.json"
+                  if lj in names:
+                      d = json.loads(z.read(lj).decode("utf-8"))
+                      tr(d)
+                      out = tmp / lj; out.parent.mkdir(parents=True, exist_ok=True)
+                      out.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+                      add.append(lj)
+                  sp = f"Payload/{app}/th.lproj/Localizable.strings"
+                  if sp not in names:
+                      out = tmp / sp; out.parent.mkdir(parents=True, exist_ok=True)
+                      out.write_text("".join(f'"{esc(k)}" = "{esc(v)}";\n' for k, v in UI.items()), encoding="utf-8")
+                      add.append(sp)
+          if add:
+              subprocess.run(["zip", "-q", str(ipa)] + add, cwd=tmp, check=True)
+              print(f"Thai menu added ({len(add)} files)")
+          THAI_PY_EOF
+          python3 "$CM_BUILD_DIR/thai_menu.py" "$CM_BUILD_DIR/NxNative.ipa"
+
+      - name: Upload to Gofile & Prepare Artifacts
+        script: |
+          set +e
+          mkdir -p "$CM_BUILD_DIR/output_artifacts"
+          cp "$CM_BUILD_DIR/NxNative.ipa" "$CM_BUILD_DIR/output_artifacts/" 2>/dev/null || true
+          ROMFS="$(find "$CM_BUILD_DIR/GameFiles" -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) 2>/dev/null | head -n 1)"
+          if [[ -n "$ROMFS" ]]; then
+            cp "$ROMFS" "$CM_BUILD_DIR/output_artifacts/RomFS.img"
+          fi
+
+          if [[ "${UPLOAD_GOFILE:-true}" == "true" ]]; then
+            AUTH_HEADER=()
+            if [[ -n "${GOFILE_TOKEN:-}" ]]; then
+              AUTH_HEADER=(-H "Authorization: Bearer $GOFILE_TOKEN")
+            fi
+
+            echo "=========================================="
+            if [[ -f "$CM_BUILD_DIR/NxNative.ipa" ]]; then
+              IPA_RES=$(curl -sS "${AUTH_HEADER[@]}" -F "file=@$CM_BUILD_DIR/NxNative.ipa" "https://upload.gofile.io/uploadfile")
+              IPA_LINK=$(echo "$IPA_RES" | jq -r '.data.downloadPage // empty')
+              echo "✅ Gofile IPA Link: ${IPA_LINK:-Upload failed ($IPA_RES)}"
+            fi
+
+            if [[ "${UPLOAD_ROMFS:-true}" == "true" && -n "$ROMFS" && -f "$ROMFS" ]]; then
+              ROM_RES=$(curl -sS "${AUTH_HEADER[@]}" -F "file=@$ROMFS" "https://upload.gofile.io/uploadfile")
+              ROM_LINK=$(echo "$ROM_RES" | jq -r '.data.downloadPage // empty')
+              echo "✅ Gofile RomFS Link: ${ROM_LINK:-Upload failed ($ROM_RES)}"
+            fi
+            echo "=========================================="
+          fi
+
+    artifacts:
+      - output_artifacts/*
