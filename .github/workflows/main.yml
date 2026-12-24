@@ -167,41 +167,6 @@ jobs:
           fi
           xcodebuild -version
 
-      # NEW: the packer needs at least 31 GB free. Delete what the build does not use.
-      - name: Free disk space
-        shell: bash
-        run: |
-          set +e
-          echo "=== disk before ==="
-          df -h / "$RUNNER_TEMP"
-          CUR="$(xcode-select -p | sed 's|/Contents/Developer||')"
-          CUR_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$CUR")"
-          echo "keeping Xcode: $CUR (real path: $CUR_REAL)"
-          # Other Xcode versions. Compare real paths, because some names are links to the same app.
-          for x in /Applications/Xcode*.app; do
-            [[ -e "$x" ]] || continue
-            XR="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$x")"
-            if [[ "$XR" != "$CUR_REAL" ]]; then
-              echo "removing $x -> $XR"
-              [[ -L "$x" ]] && sudo rm -f "$x"
-              sudo rm -rf "$XR"
-            fi
-          done
-          # Simulators and their runtimes (not needed to build an IPA)
-          xcrun simctl delete all 2>/dev/null
-          sudo rm -rf /Library/Developer/CoreSimulator
-          sudo rm -rf "$HOME/Library/Developer/CoreSimulator"
-          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData"
-          sudo rm -rf "$HOME/Library/Developer/Xcode/iOS DeviceSupport"
-          # Android, caches and other pre-installed toolchains
-          sudo rm -rf "$HOME/Library/Android" /Users/runner/Library/Android
-          sudo rm -rf "$HOME/Library/Caches"
-          sudo rm -rf /Users/runner/hostedtoolcache
-          sudo rm -rf /Users/runner/.dotnet/sdk-manifests 2>/dev/null
-          echo "=== disk after ==="
-          df -h / "$RUNNER_TEMP"
-          exit 0
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -553,9 +518,6 @@ jobs:
           GLPATCH="$RUNNER_TEMP/glpatch"
           mkdir -p "$D" "$GLPATCH"
 
-          echo "=== free disk right before the packer ==="
-          df -h "$RUNNER_TEMP" | tee "$D/disk_before_packer.txt"
-
           # The GL texture patch (kept in this workflow; applied before the packer runs)
           cat > "$GLPATCH/apply_gl_nobc.py" <<'NOBC_PATCH_PY_EOF'
           # GPUs without BC textures (A15 / A16 and older): every BC format the GL layer is given is decoded on the CPU and the texture is made uncompressed.
@@ -828,11 +790,88 @@ jobs:
             fi
           fi
 
+          # A prebuilt GL shader library (gl/gl_shaders.metallib + gl/gl_shaders.tsv, made on a Mac) in a ZIP in the root of this repository
+          # takes the place of the run-time GL shader capture, which GitHub's runner cannot do. A gl_capture.zip with the shader files comes first.
+          PREBUILT_DIR="$RUNNER_TEMP/prebuilt_gl"
+          rm -rf "$PREBUILT_DIR"
+          if [[ "$CAP_COUNT" -eq 0 ]]; then
+            cat > "$RUNNER_TEMP/extract_prebuilt.py" <<'PREBUILT_PY'
+          import sys, zipfile
+          from pathlib import Path
+
+          out, repo_dir = Path(sys.argv[1]), Path(sys.argv[2])
+          WANT = ("gl_shaders.tsv", "gl_shaders.metallib")
+          for z in sorted(repo_dir.glob("*.zip")):
+              try:
+                  zf = zipfile.ZipFile(z)
+              except Exception as e:
+                  print(f"{z.name}: not readable ({e})"); continue
+              with zf:
+                  # some ZIP tools write backslashes in the paths
+                  found = {w: n for n in zf.namelist() for w in WANT if n.replace("\\", "/").rsplit("/", 1)[-1] == w}
+                  if len(found) != 2:
+                      continue
+                  data = {w: zf.read(n) for w, n in found.items()}
+              rows = [l for l in data["gl_shaders.tsv"].decode("utf-8", "replace").splitlines() if l and not l.startswith("#")]
+              abi = next((l for l in data["gl_shaders.tsv"].decode("utf-8", "replace").splitlines() if "GL shader ABI" in l), "?")
+              if not rows or data["gl_shaders.metallib"][:4] != b"MTLB":
+                  print(f"{z.name}: holds gl_shaders files but they do not look right, skipped"); continue
+              (out / "gl").mkdir(parents=True, exist_ok=True)
+              for w in WANT:
+                  (out / "gl" / w).write_bytes(data[w])
+              print(f"prebuilt GL shader library: {z.name}: {len(rows)} shaders, {abi.strip()}")
+              sys.exit(0)
+          print("no ZIP with a prebuilt GL shader library (gl/gl_shaders.tsv + gl_shaders.metallib) in the repository root")
+          PREBUILT_PY
+            python "$RUNNER_TEMP/extract_prebuilt.py" "$PREBUILT_DIR" own_repo 2>&1 | tee "$D/prebuilt_gl.txt"
+            if [[ -s "$PREBUILT_DIR/gl/gl_shaders.tsv" && -s "$PREBUILT_DIR/gl/gl_shaders.metallib" ]]; then
+              cat > "$RUNNER_TEMP/patch_packer_prebuilt.py" <<'SKIPGL_PY'
+          import re, sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+          if "NXN_PREBUILT_GL" in text:
+              print("prebuilt GL patch: already applied"); sys.exit(0)
+
+          def after_docstring(text, name, add):
+              m = re.search(rf"^def {name}\(.*?\):[ \t]*\n", text, re.M)
+              if not m:
+                  return None
+              pos = m.end()
+              d = re.match(r'[ \t]*r?("""|\'\'\')', text[pos:])
+              if d:
+                  end = text.find(d.group(1), pos + d.end())
+                  if end < 0:
+                      return None
+                  pos = text.find("\n", end) + 1
+              return text[:pos] + add + text[pos:]
+
+          cap = ("    if api == 'gl' and os.environ.get('NXN_PREBUILT_GL'):\n"
+                 "        say('[RED] NXN: the run-time GL shader capture is skipped; the prebuilt GL shader library is used')\n"
+                 "        (d / 'gl_capture').mkdir(parents=True, exist_ok=True)\n"
+                 "        return d / 'gl_capture'\n")
+          lib = ("    if os.environ.get('NXN_PREBUILT_GL'):\n"
+                 "        say('[RED] NXN: the GL shader library comes from the prebuilt files, it is not translated')\n"
+                 "        return Path(os.environ['NXN_PREBUILT_GL'])\n")
+          a = after_docstring(text, "capture_shaders", cap)
+          b = after_docstring(a, "build_gl_shaders", lib) if a else None
+          if not b:
+              print("prebuilt GL patch: the two functions were not found, NOT applied"); sys.exit(2)
+          path.write_text(b, encoding="utf-8")
+          print("prebuilt GL patch: applied")
+          SKIPGL_PY
+              if python "$RUNNER_TEMP/patch_packer_prebuilt.py" "$BUILD_SCRIPT" 2>&1 | tee -a "$D/prebuilt_gl.txt"; then
+                export NXN_PREBUILT_GL="$PREBUILT_DIR"
+              fi
+            fi
+          fi
+
           echo "=== pass 1: extract the game ==="
           if ! run_packer "$OUTPUT"; then
-            # Say plainly when the disk is what stopped the packer.
-            if grep -qiE "GB free on the volume|No space left on device" "$RUNNER_TEMP/packer_try.log"; then
-              echo "::error::Not enough free disk space on the runner (see the 'Free disk space' step and the df output above). Use a runner with a bigger disk, or free more space."
+            if grep -q "captured only 0 run-time shaders" "$RUNNER_TEMP/packer_try.log" && [[ "$CAP_COUNT" -eq 0 ]]; then
+              NEED="$(sed -n 's/.*the profile needs \([0-9]*\).*/\1/p' "$RUNNER_TEMP/packer_try.log" | head -n 1)"
+              echo "::error::This game needs its ${NEED:-?} run-time GL shader files (.vert and .frag). The packer can only capture them by booting the game on a Mac with Metal 4, and GitHub's runner has none. Put one of these in the root of this repository and run again: a ZIP with those files named ${DM_GAME}_gl_capture.zip, or a ZIP with a prebuilt library (gl/gl_shaders.metallib and gl/gl_shaders.tsv)."
               exit 1
             fi
             if [[ "$CAP_COUNT" -eq 0 ]] || ! grep -q "run-time shaders" "$RUNNER_TEMP/packer_try.log"; then
@@ -1056,34 +1095,60 @@ jobs:
               data = d["data"]
               if mode == "link":
                   print(data.get("downloadPage") or "https://gofile.io/d/" + data["code"])
+              elif mode == "folder":
+                  print(data.get("parentFolder") or "")
               else:
                   print(data["servers"][0]["name"])
           except Exception:
               print("")
           GOFILE_JSON_EOF
 
+          # Best effort, needs the account token: gives the upload's folder a readable name. A failure changes nothing.
+          rename_folder() {
+            local folder="$1" name="$2" body
+            if [[ -z "${GOFILE_TOKEN:-}" || -z "$folder" ]]; then return 0; fi
+            body="$(python3 -c 'import json,sys; print(json.dumps({"attribute": "name", "attributeValue": sys.argv[1]}))' "$name")"
+            curl -sS -X PUT "https://api.gofile.io/contents/${folder}/update" \
+              -H "Authorization: Bearer ${GOFILE_TOKEN}" -H "Content-Type: application/json" \
+              -d "$body" >> "$D/gofile_rename.txt" 2>&1
+            echo >> "$D/gofile_rename.txt"
+            return 0
+          }
+
           gofile_upload() {
-            local file="$1" resp link server attempt
+            local file="$1" shown="$2" resp link server attempt
+            : > "$D/gofile_folder_id.txt"
             local auth=()
             if [[ -n "${GOFILE_TOKEN:-}" ]]; then
               auth=(-H "Authorization: Bearer ${GOFILE_TOKEN}" -F "token=${GOFILE_TOKEN}")
             fi
             for attempt in 1 2 3; do
-              resp="$(curl -sS ${auth[@]+"${auth[@]}"} -F "file=@${file}" "https://upload.gofile.io/uploadfile" 2>>"$D/gofile_errors.txt")"
+              resp="$(curl -sS ${auth[@]+"${auth[@]}"} -F "file=@${file};filename=${shown}" "https://upload.gofile.io/uploadfile" 2>>"$D/gofile_errors.txt")"
               link="$(printf '%s' "$resp" | python3 "$RUNNER_TEMP/gofile_json.py" link)"
-              if [[ -n "$link" ]]; then echo "$link"; return 0; fi
+              if [[ -n "$link" ]]; then printf '%s' "$resp" | python3 "$RUNNER_TEMP/gofile_json.py" folder > "$D/gofile_folder_id.txt"; echo "$link"; return 0; fi
               # The older way: ask for a server, then upload to it.
               server="$(curl -sS "https://api.gofile.io/servers" 2>>"$D/gofile_errors.txt" | python3 "$RUNNER_TEMP/gofile_json.py" server)"
               if [[ -n "$server" ]]; then
-                resp="$(curl -sS ${auth[@]+"${auth[@]}"} -F "file=@${file}" "https://${server}.gofile.io/uploadFile" 2>>"$D/gofile_errors.txt")"
+                resp="$(curl -sS ${auth[@]+"${auth[@]}"} -F "file=@${file};filename=${shown}" "https://${server}.gofile.io/uploadFile" 2>>"$D/gofile_errors.txt")"
                 link="$(printf '%s' "$resp" | python3 "$RUNNER_TEMP/gofile_json.py" link)"
-                if [[ -n "$link" ]]; then echo "$link"; return 0; fi
+                if [[ -n "$link" ]]; then printf '%s' "$resp" | python3 "$RUNNER_TEMP/gofile_json.py" folder > "$D/gofile_folder_id.txt"; echo "$link"; return 0; fi
               fi
               echo "Gofile upload attempt $attempt failed. Answer: ${resp:0:200}" >&2
               sleep $((attempt * 30))
             done
             return 1
           }
+
+          # Readable names: the game's name (from the IPA, else the title ID) and what the file is.
+          GAME_NAME=""
+          if [[ -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
+            GAME_NAME="$(unzip -p "$RUNNER_TEMP/NxNative.ipa" 'Payload/*/Info.plist' 2>/dev/null \
+              | python3 -c 'import plistlib,sys; d=plistlib.loads(sys.stdin.buffer.read()); print(d.get("CFBundleDisplayName") or d.get("CFBundleName") or "")' 2>/dev/null)"
+          fi
+          if [[ -z "$GAME_NAME" ]]; then GAME_NAME="${TITLE_ID:-game}"; fi
+          GAME_SAFE="$(printf '%s' "$GAME_NAME" | python3 -c 'import re,sys; s=sys.stdin.read().strip(); s=re.sub(r"[^A-Za-z0-9 ._()-]+", " ", s); s=re.sub(r"\s+", " ", s).strip(); print(s[:60] or "game")')"
+          if [[ -n "${TITLE_ID:-}" ]]; then LABEL="$GAME_SAFE [$TITLE_ID]"; else LABEL="$GAME_SAFE"; fi
+          BUILD_TAG="build ${GITHUB_RUN_NUMBER:-0}"
 
           FILES=()
           IPA="$RUNNER_TEMP/NxNative.ipa"
@@ -1108,9 +1173,17 @@ jobs:
           fi
 
           for F in "${FILES[@]}"; do
-            NAME="$(basename "$F")"
+            BASE="$(basename "$F")"
+            case "$BASE" in
+              NxNative-plain.ipa) KIND="IPA plain" ;;
+              *.ipa) KIND="IPA" ;;
+              *) KIND="RomFS" ;;
+            esac
+            NAME="$LABEL - $KIND.${BASE##*.}"
+            FOLDER_NAME="$GAME_SAFE - $KIND - $BUILD_TAG"
             echo "Uploading $NAME ($(wc -c < "$F" | tr -d ' ') bytes) to Gofile..."
-            LINK="$(gofile_upload "$F")"
+            LINK="$(gofile_upload "$F" "$NAME")"
+            if [[ -n "$LINK" ]]; then rename_folder "$(cat "$D/gofile_folder_id.txt" 2>/dev/null)" "$FOLDER_NAME"; fi
             if [[ -n "$LINK" && "$SHOW_LINKS" == "true" ]]; then
               echo "$NAME: $LINK" | tee -a "$LINKS"
               echo "- $NAME: $LINK" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
