@@ -1,7 +1,7 @@
 workflows:
   nxnative-thai-build:
     name: NxNative สร้าง IPA (ทุกเกม เมนูไทย)
-    max_build_duration: 120
+    max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
       groups:
@@ -9,7 +9,6 @@ workflows:
       xcode: latest
       vars:
         DEVICE_MODE: "nobc"
-        PROFILE_ID: ""
         LOW_MEMORY_MODE: "false"
         PATCH_GL_BC: "true"
         BC_DECODE_ALL: "true"
@@ -17,8 +16,6 @@ workflows:
         THAI_MENU: "true"
         UPLOAD_GOFILE: "true"
         UPLOAD_ROMFS: "true"
-        EXTRA_ENV: ""
-        PACKER_ARGS: ""
 
     scripts:
       - name: Check Title ID & Checkout Engine
@@ -451,7 +448,7 @@ workflows:
            "Sizes and moves the landscape picture while keeping its shape and the touch controls in place.":
             "ปรับขนาดและเลื่อนภาพแนวนอนโดยคงสัดส่วนภาพและตำแหน่งปุ่มสัมผัสไว้",
            "Relative to Fit, in landscape.": "เทียบกับโหมดพอดีหน้าจอ ในแนวนอน",
-           "Negative moves left; positive moves right.": "ค่าลบเลื่อนไปทางซ้าย ค่าบวกเลื่อนไปทางขวา",
+           "Negative moves left; positive moves right.": "ค่าลบเลื่อนไปทางซ้าย ค่าบวกเลื่อนไปทางซวา",
            "Negative moves up; positive moves down.": "ค่าลบเลื่อนขึ้น ค่าบวกเลื่อนลง",
            "Tilt and gyro aiming; hold L3 and R3 for one second to recenter. Shaking works either way.":
             "เล็งด้วยการเอียงและไจโร กด L3 และ R3 ค้างหนึ่งวินาทีเพื่อตั้งศูนย์ใหม่ การเขย่าใช้ได้ทั้งสองแบบ",
