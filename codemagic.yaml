@@ -1,7 +1,7 @@
 workflows:
   nxnative-thai-build:
     name: NxNative สร้าง IPA (ทุกเกม เมนูไทย)
-    max_build_duration: 60
+    max_build_duration: 120
     instance_type: mac_mini_m2
     environment:
       groups:
